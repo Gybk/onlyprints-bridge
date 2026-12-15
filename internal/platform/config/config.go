@@ -155,7 +155,7 @@ func LoadBridge(getenv func(string) string) (BridgeConfig, error) {
 		return BridgeConfig{}, err
 	}
 	c := BridgeConfig{
-		ServerURL:       envOr(getenv, "OP_BRIDGE_SERVER_URL", "wss://bridge.onlyprints.cc/ws/bridge/v1"),
+		ServerURL:       envOr(getenv, "OP_BRIDGE_SERVER_URL", "wss://bridge.onlyprints.cc:8443/ws/bridge/v1"),
 		StateDir:        envOr(getenv, "OP_BRIDGE_STATE_DIR", "/var/lib/onlyprints-bridge"),
 		LogLevel:        common.LogLevel,
 		ShutdownTimeout: common.ShutdownTimeout,

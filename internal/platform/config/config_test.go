@@ -131,8 +131,8 @@ func TestBridgeConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadBridge: %v", err)
 	}
-	if !strings.HasPrefix(cfg.ServerURL, "wss://") {
-		t.Fatalf("default ServerURL = %q", cfg.ServerURL)
+	if want := "wss://bridge.onlyprints.cc:8443/ws/bridge/v1"; cfg.ServerURL != want {
+		t.Fatalf("default ServerURL = %q, want %q", cfg.ServerURL, want)
 	}
 	mutations := map[string]func(*BridgeConfig){
 		"plain ws":          func(c *BridgeConfig) { c.ServerURL = "ws://bridge.onlyprints.cc/ws/bridge/v1" },
