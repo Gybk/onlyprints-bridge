@@ -66,6 +66,20 @@ func (a *Adapter) ExecuteAction(ctx context.Context, req adapter.ActionRequest) 
 	return a.tel.ExecuteAction(ctx, req)
 }
 
+func (a *Adapter) ActiveJobKey(ctx context.Context) (string, error) {
+	if mp, ok := a.tel.(adapter.ModelProvider); ok {
+		return mp.ActiveJobKey(ctx)
+	}
+	return "", nil
+}
+
+func (a *Adapter) FetchPrintModel(ctx context.Context, jobKey string) (*adapter.PrintModel, error) {
+	if mp, ok := a.tel.(adapter.ModelProvider); ok {
+		return mp.FetchPrintModel(ctx, jobKey)
+	}
+	return nil, adapter.ErrUnsupported
+}
+
 // DisableActions forwards the local kill switch when the telemetry adapter supports it.
 func (a *Adapter) DisableActions(v bool) {
 	if d, ok := a.tel.(interface{ DisableActions(bool) }); ok {

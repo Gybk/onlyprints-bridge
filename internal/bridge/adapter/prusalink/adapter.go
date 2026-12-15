@@ -4,6 +4,7 @@ package prusalink
 
 import (
 	"context"
+	"sync"
 
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/lan"
 	"github.com/onlyprints/onlyprints-bridge/internal/protocol/bridgev1"
@@ -13,7 +14,14 @@ import (
 type Config = lan.RESTConfig
 
 // Adapter is a telemetry-only PrinterAdapter for PrusaLink.
-type Adapter struct{ *lan.REST }
+type Adapter struct {
+	*lan.REST
+	mu     sync.Mutex
+	status string
+	jobID  int64
+	hasJob bool
+	dlPath string
+}
 
 // New validates cfg; Vendor defaults to "prusa".
 func New(cfg Config) (*Adapter, error) {
@@ -21,7 +29,7 @@ func New(cfg Config) (*Adapter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Adapter{r}, nil
+	return &Adapter{REST: r}, nil
 }
 
 type statusResponse struct {
@@ -44,6 +52,9 @@ type jobResponse struct {
 	File struct {
 		DisplayName string `json:"display_name"`
 		Name        string `json:"name"`
+		Refs        struct {
+			Download string `json:"download"`
+		} `json:"refs"`
 	} `json:"file"`
 }
 
@@ -80,6 +91,7 @@ func (a *Adapter) Telemetry(ctx context.Context) (*bridgev1.TelemetryV1, error) 
 			m := *sec / 60
 			t.RemainingMin = lan.Int(&m, 0, 1e6)
 		}
+		var dlPath string
 		if a.ShowTaskName() && (t.Status == "printing" || t.Status == "paused") {
 			var j jobResponse
 			// Publish the name only for the same job the status reported (no race with a job change).
@@ -89,8 +101,28 @@ func (a *Adapter) Telemetry(ctx context.Context) (*bridgev1.TelemetryV1, error) 
 					name = j.File.Name
 				}
 				t.TaskName = lan.BaseName(name)
+				dlPath = j.File.Refs.Download
 			}
 		}
+		a.mu.Lock()
+		a.status = t.Status
+		if s.Job.ID != nil {
+			if !a.hasJob || a.jobID != *s.Job.ID {
+				a.dlPath = ""
+			}
+			a.hasJob = true
+			a.jobID = *s.Job.ID
+			if dlPath != "" {
+				a.dlPath = dlPath
+			}
+		}
+		a.mu.Unlock()
+	} else {
+		a.mu.Lock()
+		a.status = t.Status
+		a.hasJob = false
+		a.dlPath = ""
+		a.mu.Unlock()
 	}
 	return a.Finish(t), nil
 }

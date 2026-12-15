@@ -94,6 +94,11 @@ func (r *REST) Get(ctx context.Context, path string, out any) (int, error) {
 	return GetJSON(ctx, r.client, r.base+path, r.key, out)
 }
 
+// GetBytes fetches base+path with the X-Api-Key header and a hard byte cap.
+func (r *REST) GetBytes(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+	return GetBytes(ctx, r.client, r.base+path, r.key, maxBytes)
+}
+
 // Finish fills the reference, redacts local secrets from free text and applies the egress whitelist.
 func (r *REST) Finish(t *bridgev1.TelemetryV1) *bridgev1.TelemetryV1 {
 	t.SchemaVersion, t.LocalRef = bridgev1.TelemetrySchemaVersion, r.ref

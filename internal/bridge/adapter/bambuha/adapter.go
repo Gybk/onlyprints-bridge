@@ -18,13 +18,15 @@ import (
 	"time"
 
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter"
+	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/lan"
 	"github.com/onlyprints/onlyprints-bridge/internal/protocol/bridgev1"
 )
 
 type Config struct {
-	LocalRef, HAURL, Token, Prefix, StateDir, AccessCode string
-	ActionsEnabled, ShowTaskName                         bool
-	Camera                                               adapter.PrinterAdapter
+	LocalRef, HAURL, Token, Prefix, StateDir, AccessCode, FTPSHost string
+	ActionsEnabled, ShowTaskName                                   bool
+	Camera                                                         adapter.PrinterAdapter
+	Pins                                                           lan.PinStore
 }
 
 type Adapter struct {
@@ -33,6 +35,13 @@ type Adapter struct {
 	client   *http.Client
 	mu       sync.Mutex
 	disabled atomic.Bool
+
+	modelMu       sync.Mutex
+	lastStatus    string
+	lastGCodeFile string
+	lastTaskName  string
+	lastTrayColor string
+	ftpsPort      string
 }
 
 var prefixPattern = regexp.MustCompile(`^[a-z0-9_]{1,96}$`)
@@ -108,10 +117,11 @@ func (a *Adapter) call(ctx context.Context, path string, body []byte, out any) e
 }
 
 type entity struct {
-	ID       string `json:"entity_id"`
-	State    string `json:"state"`
-	Reported string `json:"last_reported"`
-	Updated  string `json:"last_updated"`
+	ID         string         `json:"entity_id"`
+	State      string         `json:"state"`
+	Attributes map[string]any `json:"attributes"`
+	Reported   string         `json:"last_reported"`
+	Updated    string         `json:"last_updated"`
 }
 
 func (e entity) timestamp() time.Time {
@@ -129,6 +139,7 @@ func (a *Adapter) Telemetry(ctx context.Context) (*bridgev1.TelemetryV1, error) 
 		return nil, err
 	}
 	values := map[string]string{}
+	var trayColor string
 	prefix := "sensor." + a.cfg.Prefix + "_"
 	for _, s := range states {
 		if s.State == "unknown" || s.State == "unavailable" {
@@ -140,6 +151,14 @@ func (a *Adapter) Telemetry(ctx context.Context) (*bridgev1.TelemetryV1, error) 
 				age := time.Since(at)
 				if at.IsZero() || age < -10*time.Second {
 					return nil, errHA
+				}
+			}
+			if suffix == "active_tray" && s.Attributes != nil {
+				for _, k := range []string{"color", "tray_color"} {
+					if v, ok := s.Attributes[k].(string); ok && strings.TrimSpace(v) != "" {
+						trayColor = strings.TrimSpace(v)
+						break
+					}
 				}
 			}
 			values[suffix] = a.redact.Replace(s.State)
@@ -182,6 +201,17 @@ func (a *Adapter) Telemetry(ctx context.Context) (*bridgev1.TelemetryV1, error) 
 		WeightG:       num("print_weight", 1),
 		PrinterName:   values["printer_name"], TaskName: values["task_name"], Filament: values["active_tray"],
 	}
+	taskHint := values["task_name"]
+	if taskHint == "" {
+		taskHint = values["subtask_name"]
+	}
+	a.modelMu.Lock()
+	a.lastStatus = t.Status
+	a.lastGCodeFile = values["gcode_file"]
+	a.lastTaskName = taskHint
+	a.lastTrayColor = trayColor
+	a.modelMu.Unlock()
+
 	t.Sanitize(a.cfg.ShowTaskName)
 	return t, nil
 }

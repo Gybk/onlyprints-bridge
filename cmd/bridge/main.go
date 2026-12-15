@@ -170,13 +170,19 @@ func buildAdapters(specs []printerSpec, stateDir string) ([]adapter.PrinterAdapt
 					return fail(i, errors.New("duplicate HA entity prefix"))
 				}
 				prefixes[sp.EntityPrefix] = true
-				var access string
+				var access, ftpsHost string
 				if sp.RTSPURL != "" {
-					if cameraURL, perr := url.Parse(sp.RTSPURL); perr == nil && cameraURL.User != nil {
-						access, _ = cameraURL.User.Password()
+					if cameraURL, perr := url.Parse(sp.RTSPURL); perr == nil {
+						ftpsHost = cameraURL.Hostname()
+						if cameraURL.User != nil {
+							access, _ = cameraURL.User.Password()
+						}
 					}
 				}
-				a, err = bambuha.New(bambuha.Config{AccessCode: access, Camera: a, LocalRef: sp.LocalRef, HAURL: sp.HAURL, Token: sp.HAToken, Prefix: sp.EntityPrefix, StateDir: stateDir, ShowTaskName: sp.ShowTaskName, ActionsEnabled: sp.ActionsEnabled})
+				if ftpsHost == "" {
+					ftpsHost = sp.Host
+				}
+				a, err = bambuha.New(bambuha.Config{AccessCode: access, FTPSHost: ftpsHost, Pins: pins, Camera: a, LocalRef: sp.LocalRef, HAURL: sp.HAURL, Token: sp.HAToken, Prefix: sp.EntityPrefix, StateDir: stateDir, ShowTaskName: sp.ShowTaskName, ActionsEnabled: sp.ActionsEnabled})
 			}
 		case "go2rtc":
 			a, err = go2rtc.New(go2rtc.Config{LocalRef: sp.LocalRef, Vendor: sp.Vendor, Model: sp.Model, BaseURL: sp.BaseURL, Source: sp.Source})
@@ -525,6 +531,7 @@ func (a *bridgeApp) serveSession(ctx context.Context, s session) {
 		a.log.Warn("printer sync failed", "err", err)
 	}
 	a.poll(sctx, s, time.Now)
+	a.syncModels(sctx, s)
 	go func() {
 		t := time.NewTicker(heartbeatInterval)
 		defer t.Stop()
