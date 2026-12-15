@@ -45,33 +45,52 @@ func TestHelperFFmpeg(t *testing.T) {
 	if os.Getenv("OP_FFMPEG_HELPER") != "1" {
 		return
 	}
-	// Drain at least one JPEG SOI from stdin before emitting H.264 fMP4.
 	buf := make([]byte, 4096)
-	n, _ := os.Stdin.Read(buf)
-	if n < 2 || buf[0] != 0xff || buf[1] != 0xd8 {
+	n, err := os.Stdin.Read(buf)
+	if err != nil || n < 2 || buf[0] != 0xff || buf[1] != 0xd8 {
 		os.Exit(2)
 	}
-	go func() { _, _ = io.Copy(io.Discard, os.Stdin) }()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		close(done)
+	}()
 
 	ini := fmp4.Init{Tracks: []*fmp4.InitTrack{{ID: 1, TimeScale: 90000, Codec: &mp4codecs.H264{SPS: testSPS, PPS: testPPS}}}}
 	var hdr seekablebuffer.Buffer
-	_ = ini.Marshal(&hdr)
+	if err := ini.Marshal(&hdr); err != nil {
+		os.Exit(3)
+	}
 	_, _ = os.Stdout.Write(hdr.Bytes())
 
 	idr := []byte{0x65, 0x88, 0x84, 0x21}
-	pframe := []byte{0x41, 0x9a, 0x01}
-	for i := range 25 {
+	pframe := []byte{0x41, 0x9a, 0x02}
+	for i := range 90 {
 		nalu := pframe
-		if i%10 == 0 {
+		if i%5 == 0 {
 			nalu = idr
 		}
-		smp, _ := fmp4.NewSampleH264(0, [][]byte{nalu})
-		parts := fmp4.Parts{{SequenceNumber: uint32(i + 1), Tracks: []*fmp4.PartTrack{{ID: 1, BaseTime: uint64(i * 3000), Samples: []*fmp4.Sample{smp}}}}}
+		smp, err := fmp4.NewSampleH264(0, [][]byte{nalu})
+		if err != nil {
+			os.Exit(4)
+		}
+		smp.Duration = 3000
+		part := fmp4.Part{
+			SequenceNumber: uint32(i + 1),
+			Tracks: []*fmp4.PartTrack{{
+				ID:       1,
+				BaseTime: uint64(90000 + 3000*i),
+				Samples:  []*fmp4.Sample{smp},
+			}},
+		}
 		var seg seekablebuffer.Buffer
-		_ = parts.Marshal(&seg)
+		if err := part.Marshal(&seg); err != nil {
+			os.Exit(5)
+		}
 		_, _ = os.Stdout.Write(seg.Bytes())
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
+	<-done
 	os.Exit(0)
 }
 
@@ -129,6 +148,11 @@ func TestPushMJPEGLoopback(t *testing.T) {
 	}()
 
 	waitFor(t, "mjpeg->rtmps frames", func() bool {
+		select {
+		case err := <-errCh:
+			t.Fatalf("push exited early: %v", err)
+		default:
+		}
 		_, _, _, got := srv.snapshot()
 		return len(got) >= 10
 	})

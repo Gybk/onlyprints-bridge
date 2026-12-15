@@ -394,7 +394,7 @@ func printerInfos(ads []adapter.PrinterAdapter, specs []printerSpec) []bridgev1.
 		sp := specs[i]
 		secrets := specSecrets(sp)
 		typ := sp.Type
-		if typ == "rtsp_generic" {
+		if typ == "rtsp_generic" || typ == "mjpeg" {
 			typ = "rtspgeneric"
 		}
 		p := bridgev1.PrinterInfo{LocalRef: a.LocalRef(), Vendor: a.Vendor(), Model: lan.Redact(a.Model(), secrets...), AdapterType: typ, Capabilities: []string{}}
