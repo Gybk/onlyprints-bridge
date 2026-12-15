@@ -19,7 +19,10 @@ import (
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/bambudirect"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/hybrid"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/lan"
+	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/mjpeg"
+	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/moonraker"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/rtspgeneric"
+	bridgeffmpeg "github.com/onlyprints/onlyprints-bridge/internal/bridge/ffmpeg"
 )
 
 type printerInput struct {
@@ -73,6 +76,14 @@ func (s *Server) state() (any, error) {
 			}
 		case "rtspgeneric", "rtsp_generic":
 			if u, err := url.Parse(p.RTSPURL); err == nil && lan.ValidHost(u.Hostname()) {
+				host = u.Host
+			}
+		case "mjpeg":
+			rawCam := p.VideoMJPEGURL
+			if rawCam == "" {
+				rawCam = p.RTSPURL
+			}
+			if u, err := url.Parse(rawCam); err == nil && lan.ValidHost(u.Hostname()) {
 				host = u.Host
 			}
 		}
@@ -141,11 +152,27 @@ func (in printerInput) update(p *PrinterSpec) error {
 			p.RTSPURL = in.RTSPURL
 		}
 		return nil
+	case "mjpeg":
+		if p.Vendor == "" {
+			p.Vendor = "camera"
+		}
+		if in.RTSPURL != "" {
+			p.VideoMJPEGURL = in.RTSPURL
+			p.RTSPURL = ""
+		}
+		return nil
 	default:
 		return errPrinter
 	}
 	if in.RTSPURL != "" {
-		p.VideoRTSPURL = in.RTSPURL
+		low := strings.ToLower(strings.TrimSpace(in.RTSPURL))
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+			p.VideoMJPEGURL = in.RTSPURL
+			p.VideoRTSPURL = ""
+		} else {
+			p.VideoRTSPURL = in.RTSPURL
+			p.VideoMJPEGURL = ""
+		}
 		if p.Type != "bambu_direct" {
 			p.RTSPURL = ""
 		}
@@ -195,9 +222,48 @@ func (s *Server) printer(ctx context.Context, in printerInput, save bool) (any, 
 		}
 		return nil, err
 	}
+	spec := &lc.Printers[index]
+	if spec.Type == "moonraker" && spec.VideoRTSPURL == "" && spec.VideoMJPEGURL == "" && spec.RTSPURL == "" && spec.Go2RTCURL == "" {
+		discCtx, discCancel := context.WithTimeout(ctx, 4*time.Second)
+		kind, camURL := moonraker.DiscoverWebcam(discCtx, spec.BaseURL, spec.APIKey)
+		discCancel()
+		if kind == "mjpeg" {
+			spec.VideoMJPEGURL = camURL
+		} else if kind == "rtsp" {
+			spec.VideoRTSPURL = camURL
+		}
+		if kind != "" {
+			newAds, buildErr := s.opts.Build(lc.Printers, s.opts.StateDir)
+			if buildErr != nil || index >= len(newAds) {
+				spec.VideoMJPEGURL, spec.VideoRTSPURL = "", ""
+			} else {
+				for _, a := range newAds {
+					if c, ok := a.(io.Closer); ok {
+						defer c.Close()
+					}
+				}
+				ads = newAds
+				if kind == "rtsp" {
+					rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
+					if _, rErr := s.probe(rCtx, ads[index]); rErr != nil {
+						spec.VideoRTSPURL = ""
+					}
+					rCancel()
+				}
+			}
+		}
+	}
 	if !save || res["pin"] != "" {
 		// A changed device key is saved only after the owner confirms it and connects again.
 		return res, nil
+	}
+	if hasMJPEGVideo(ads[index]) {
+		if _, err := bridgeffmpeg.Ensure(ctx, s.opts.StateDir); err != nil {
+			return nil, errors.New("Принтер отвечает, но не удалось подготовить ffmpeg для MJPEG-камеры.")
+		}
+		if !strings.Contains(res["message"], "MJPEG") {
+			res["message"] += " Камера MJPEG подключена."
+		}
 	}
 	if err := SaveLocalConfig(s.opts.AdaptersPath, lc); err != nil {
 		return nil, errors.New("Не удалось записать adapters.json. Проверьте права доступа и место на диске.")
@@ -241,6 +307,18 @@ func (s *Server) changed(ref string, d pinDevice) (map[string]string, error) {
 	return map[string]string{"pin": d.PendingSPKI(), "message": "Ключ устройства изменился. Сверьте SHA-256 с владельцем перед подтверждением."}, nil
 }
 
+func hasMJPEGVideo(a adapter.PrinterAdapter) bool {
+	if _, ok := a.(*mjpeg.Adapter); ok {
+		return true
+	}
+	if h, ok := a.(*hybrid.Adapter); ok {
+		_, video := h.Unwrap()
+		_, ok := video.(*mjpeg.Adapter)
+		return ok
+	}
+	return false
+}
+
 func (s *Server) probe(ctx context.Context, a adapter.PrinterAdapter) (map[string]string, error) {
 	tel := a
 	var video adapter.PrinterAdapter
@@ -249,9 +327,11 @@ func (s *Server) probe(ctx context.Context, a adapter.PrinterAdapter) (map[strin
 	}
 	bambu, _ := tel.(*bambudirect.Adapter)
 	cam, _ := a.(*rtspgeneric.Adapter)
-	cameraOnly := cam != nil
+	mjpegCam, _ := a.(*mjpeg.Adapter)
+	cameraOnly := cam != nil || mjpegCam != nil
 	if video != nil {
 		cam, _ = video.(*rtspgeneric.Adapter)
+		mjpegCam, _ = video.(*mjpeg.Adapter)
 	} else if bambu != nil {
 		cam = bambu.Camera()
 	}
@@ -299,6 +379,15 @@ func (s *Server) probe(ctx context.Context, a adapter.PrinterAdapter) (map[strin
 		}
 		if err != nil {
 			return nil, errors.New("Камера не отвечает. Проверьте RTSP-адрес, пароль и настройку Liveview.")
+		}
+	}
+	if mjpegCam != nil {
+		src, err := mjpegCam.VideoSource(ctx)
+		if err == nil {
+			err = mjpeg.Probe(ctx, src.URL)
+		}
+		if err != nil {
+			return nil, errors.New("MJPEG-камера не отвечает. Проверьте HTTP-адрес камеры.")
 		}
 	}
 	return map[string]string{"message": msg}, nil

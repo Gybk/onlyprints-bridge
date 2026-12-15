@@ -355,3 +355,40 @@ func TestWhilePrintingStopsDespiteHeartbeat(t *testing.T) {
 		})
 	}
 }
+
+func TestMoonrakerWithMJPEGCamera(t *testing.T) {
+	f := newBridgeFixture(t)
+	f.pair(t)
+	f.adapters(t, localConfig{
+		RemoteStart: policyWhilePrinting,
+		Printers: []printerSpec{
+			{
+				Type:          "moonraker",
+				LocalRef:      "creality-1",
+				Model:         "K1",
+				BaseURL:       "http://192.168.1.50:7125",
+				VideoMJPEGURL: "http://cam:secret99@192.168.1.50:8080/?action=stream",
+			},
+			{
+				Type:          "mjpeg",
+				LocalRef:      "cam-only",
+				Model:         "Bench Cam",
+				VideoMJPEGURL: "http://192.168.1.51:8080/?action=stream",
+			},
+		},
+	}, 0o600)
+	app, err := buildBridge(f.cfg, f.getenv, nil)
+	if err != nil {
+		t.Fatalf("buildBridge with mjpeg failed: %v", err)
+	}
+	defer closeAdapters(app.adapters)
+
+	infos := printerInfos(app.adapters, app.specs)
+	if len(infos) != 2 {
+		t.Fatalf("expected 2 printer infos, got %d", len(infos))
+	}
+	src, err := app.adapters[0].VideoSource(context.Background())
+	if err != nil || src.Container != adapter.ContainerMJPEG {
+		t.Fatalf("expected MJPEG video source, got %+v err=%v", src, err)
+	}
+}

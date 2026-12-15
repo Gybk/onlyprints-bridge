@@ -27,11 +27,13 @@ import (
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/go2rtc"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/hybrid"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/lan"
+	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/mjpeg"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/moonraker"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/octoprint"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/prusalink"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/rtspgeneric"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/agent"
+	bridgeffmpeg "github.com/onlyprints/onlyprints-bridge/internal/bridge/ffmpeg"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/identity"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/publisher"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/setupui"
@@ -186,6 +188,16 @@ func buildAdapters(specs []printerSpec, stateDir string) ([]adapter.PrinterAdapt
 			}
 		case "go2rtc":
 			a, err = go2rtc.New(go2rtc.Config{LocalRef: sp.LocalRef, Vendor: sp.Vendor, Model: sp.Model, BaseURL: sp.BaseURL, Source: sp.Source})
+		case "mjpeg":
+			vendor := sp.Vendor
+			if vendor == "" {
+				vendor = "camera"
+			}
+			streamURL := sp.VideoMJPEGURL
+			if streamURL == "" {
+				streamURL = sp.RTSPURL
+			}
+			a, err = mjpeg.New(mjpeg.Config{LocalRef: sp.LocalRef, Vendor: vendor, Model: sp.Model, StreamURL: streamURL})
 		case "bambu_direct":
 			if _, err = pinStore(); err != nil {
 				return nil, err
@@ -237,23 +249,26 @@ func checkFields(sp printerSpec) error {
 		"ha_url": sp.HAURL != "", "ha_token": sp.HAToken != "", "entity_prefix": sp.EntityPrefix != "", "source": sp.Source != "",
 		"base_url": sp.BaseURL != "", "rtsp_url": sp.RTSPURL != "", "host": sp.Host != "", "serial": sp.Serial != "",
 		"access_code": sp.AccessCode != "", "api_key": sp.APIKey != "", "video_rtsp_url": sp.VideoRTSPURL != "",
-		"go2rtc_url": sp.Go2RTCURL != "", "go2rtc_source": sp.Go2RTCSource != "", "actions_enabled": sp.ActionsEnabled,
+		"video_mjpeg_url": sp.VideoMJPEGURL != "", "go2rtc_url": sp.Go2RTCURL != "", "go2rtc_source": sp.Go2RTCSource != "",
+		"actions_enabled": sp.ActionsEnabled,
 	}
 	var allowed []string
 	switch sp.Type {
 	case "bambu_direct":
-		allowed = []string{"host", "serial", "access_code", "rtsp_url", "video_rtsp_url", "go2rtc_url", "go2rtc_source", "actions_enabled"}
+		allowed = []string{"host", "serial", "access_code", "rtsp_url", "video_rtsp_url", "video_mjpeg_url", "go2rtc_url", "go2rtc_source", "actions_enabled"}
 		if sp.Vendor != "" && sp.Vendor != "bambu" {
 			return errors.New("bambu_direct vendor must be bambu")
 		}
-		if sp.RTSPURL != "" && (sp.VideoRTSPURL != "" || sp.Go2RTCURL != "" || sp.Go2RTCSource != "") {
+		if sp.RTSPURL != "" && (sp.VideoRTSPURL != "" || sp.VideoMJPEGURL != "" || sp.Go2RTCURL != "" || sp.Go2RTCSource != "") {
 			return errors.New("set either rtsp_url or an external camera")
 		}
 	case "moonraker", "prusalink", "octoprint":
-		allowed = []string{"base_url", "api_key", "rtsp_url", "video_rtsp_url", "go2rtc_url", "go2rtc_source", "actions_enabled"}
+		allowed = []string{"base_url", "api_key", "rtsp_url", "video_rtsp_url", "video_mjpeg_url", "go2rtc_url", "go2rtc_source", "actions_enabled"}
+	case "mjpeg":
+		allowed = []string{"video_mjpeg_url", "rtsp_url"}
 	default:
 		// Legacy types keep their lenient decoding; only direct-adapter fields are refused.
-		for _, f := range []string{"host", "serial", "access_code", "api_key", "video_rtsp_url", "go2rtc_url", "go2rtc_source"} {
+		for _, f := range []string{"host", "serial", "access_code", "api_key", "video_rtsp_url", "video_mjpeg_url", "go2rtc_url", "go2rtc_source"} {
 			if set[f] {
 				return fmt.Errorf("field %s applies only to direct adapters", f)
 			}
@@ -299,7 +314,7 @@ func physicalKeys(sp printerSpec) []string {
 }
 
 // withVideo pairs a direct telemetry adapter with a separate local camera
-// (video_rtsp_url, rtsp_url of REST adapters, or go2rtc_url + go2rtc_source).
+// (video_rtsp_url, video_mjpeg_url, rtsp_url of REST adapters, or go2rtc_url + go2rtc_source).
 func withVideo(a adapter.PrinterAdapter, sp printerSpec, pinStore func() (*rtspgeneric.FilePinStore, error)) (adapter.PrinterAdapter, error) {
 	video := sp.VideoRTSPURL
 	if sp.Type != "bambu_direct" && sp.RTSPURL != "" {
@@ -308,17 +323,22 @@ func withVideo(a adapter.PrinterAdapter, sp printerSpec, pinStore func() (*rtspg
 		}
 		video = sp.RTSPURL
 	}
+	mjpegURL := sp.VideoMJPEGURL
 	var cam adapter.PrinterAdapter
 	var err error
 	switch {
-	case video != "" && (sp.Go2RTCSource != "" || sp.Go2RTCURL != ""):
-		return nil, errors.New("set either an RTSP camera or go2rtc, not both")
+	case (video != "" || mjpegURL != "") && (sp.Go2RTCSource != "" || sp.Go2RTCURL != ""):
+		return nil, errors.New("set either an external camera or go2rtc, not both")
+	case video != "" && mjpegURL != "":
+		return nil, errors.New("set either video_rtsp_url or video_mjpeg_url, not both")
 	case video != "":
 		pins, perr := pinStore()
 		if perr != nil {
 			return nil, perr
 		}
 		cam, err = rtspgeneric.New(rtspgeneric.Config{LocalRef: a.LocalRef(), Vendor: a.Vendor(), Model: a.Model(), RTSPURL: video, Pins: pins})
+	case mjpegURL != "":
+		cam, err = mjpeg.New(mjpeg.Config{LocalRef: a.LocalRef(), Vendor: a.Vendor(), Model: a.Model(), StreamURL: mjpegURL})
 	case sp.Go2RTCSource != "":
 		cam, err = go2rtc.New(go2rtc.Config{LocalRef: a.LocalRef(), Vendor: a.Vendor(), Model: a.Model(), BaseURL: sp.Go2RTCURL, Source: sp.Go2RTCSource})
 	case sp.Go2RTCURL != "":
@@ -339,7 +359,7 @@ var capabilityNames = map[string]string{"video_h264": "camera", "telemetry": "te
 // appear in anything the Bridge sends to the Control Plane.
 func specSecrets(sp printerSpec) []string {
 	out := []string{sp.AccessCode, sp.APIKey, sp.HAToken, sp.Serial}
-	for _, raw := range []string{sp.RTSPURL, sp.VideoRTSPURL, sp.BaseURL, sp.HAURL, sp.Go2RTCURL} {
+	for _, raw := range []string{sp.RTSPURL, sp.VideoRTSPURL, sp.VideoMJPEGURL, sp.BaseURL, sp.HAURL, sp.Go2RTCURL} {
 		if u, err := url.Parse(raw); err == nil && u.User != nil {
 			pass, _ := u.User.Password()
 			out = append(out, pass)
@@ -458,7 +478,12 @@ func buildBridge(cfg config.BridgeConfig, getenv func(string) string, logger *sl
 		policy = whilePrintingPolicy
 	}
 	app.verifier, app.policy = verifier, policy
-	app.ctl, err = publisher.New(publisher.Options{Adapters: adapters, Pusher: &publisher.RTMPPusher{}, Verifier: verifier,
+	pusher := &publisher.RTMPPusher{
+		FFmpegPath: func(ctx context.Context) (string, error) {
+			return bridgeffmpeg.Ensure(ctx, cfg.StateDir)
+		},
+	}
+	app.ctl, err = publisher.New(publisher.Options{Adapters: adapters, Pusher: pusher, Verifier: verifier,
 		Logger: logger, Policy: policy})
 	if err != nil {
 		return nil, err

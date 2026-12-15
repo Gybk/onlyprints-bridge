@@ -29,10 +29,11 @@ type PrinterSpec struct {
 	Host         string `json:"host,omitempty"`
 	Serial       string `json:"serial,omitempty"`
 	AccessCode   string `json:"access_code,omitempty"`
-	APIKey       string `json:"api_key,omitempty"`
-	VideoRTSPURL string `json:"video_rtsp_url,omitempty"`
-	Go2RTCURL    string `json:"go2rtc_url,omitempty"`
-	Go2RTCSource string `json:"go2rtc_source,omitempty"`
+	APIKey        string `json:"api_key,omitempty"`
+	VideoRTSPURL  string `json:"video_rtsp_url,omitempty"`
+	VideoMJPEGURL string `json:"video_mjpeg_url,omitempty"`
+	Go2RTCURL     string `json:"go2rtc_url,omitempty"`
+	Go2RTCSource  string `json:"go2rtc_source,omitempty"`
 }
 
 type LocalConfig struct {
