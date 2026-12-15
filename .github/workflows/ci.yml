@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Go vet (native)
+        run: go vet ./...
+      - name: Go vet (Windows)
+        run: GOOS=windows GOARCH=amd64 go vet ./cmd/bridge/... ./internal/bridge/... ./internal/platform/config/...
+      - name: Check Setup UI JS syntax
+        run: node --check internal/bridge/setupui/setup.js
+      - name: Run unit tests with race detector
+        run: go test -race -count=1 ./...

@@ -1,0 +1,10 @@
+.git
+.github
+dist
+onlyprints-bridge
+onlyprints-bridge.exe
+.env*
+*.key
+adapters.json
+bridge-state
+.DS_Store

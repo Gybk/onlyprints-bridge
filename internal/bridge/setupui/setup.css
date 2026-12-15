@@ -1,0 +1,33 @@
+* { box-sizing: border-box }
+:root { font: 16px/1.5 system-ui, sans-serif; color: #18221f; background: #fafbf9; --line: #d3dad6; --accent: #00684f }
+body { margin: 0 }
+header, main { width: min(94%, 760px); margin: auto }
+header, .row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap }
+header { padding: 1.15rem 0; border-bottom: 1px solid var(--line); font-size: .88rem; justify-content: space-between }
+header strong { font-size: 1.25rem; letter-spacing: -.05em }
+header strong::before { content: ""; display: inline-block; width: .85em; height: .85em; margin-right: .4em; background: var(--accent) }
+main { counter-reset: step; padding: 2rem 0 5rem }
+h1, h2 { margin: 0; font-weight: 650; letter-spacing: -.04em; line-height: 1.15 }
+h1 { font-size: clamp(2.1rem, 6vw, 3.5rem) }
+h2 { font-size: 1.48rem; margin-bottom: 1.25rem }
+section { border-top: 1px solid var(--line); padding: 1.65rem 0; margin-top: 1rem }
+h2::before { counter-increment: step; content: "0" counter(step); font: 1rem monospace; color: var(--accent); margin-right: 1.1rem }
+p, header span { color: #485851 }
+p { margin: .7rem 0 1.1rem }
+p:empty, .cards:empty, [hidden] { display: none }
+.grid, .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px),1fr)); gap: 0 1rem }
+.cards { gap: .6rem; margin: .9rem 0 }
+label { display: block; font-size: .9rem; font-weight: 550; margin: .75rem 0 }
+input, select, button, a { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: .72rem .94rem }
+input, select { font-size: 1rem; font-weight: 400; width: 100%; background: white; margin-top: .35rem; color: inherit }
+button, a { background: var(--accent); color: white; font-weight: 550; display: inline-block; cursor: pointer; text-decoration: none }
+button:hover, a:hover { filter: brightness(.91) }
+button:disabled { opacity: .6; cursor: wait }
+:focus-visible { outline: 3px solid #2874bd; outline-offset: 3px }
+.secondary, .cards button { background: white; color: var(--accent) }
+.cards button { text-align: left; overflow-wrap: anywhere }
+[role="status"] { font-weight: 550; color: var(--accent) }
+.error { color: #ac2919 }
+code, #code { display: block; overflow-wrap: anywhere; margin: 1rem 0; font: 1rem/1.5 monospace }
+#code { font-size: 2.5rem; letter-spacing: .06em }
+@media (max-width: 520px) { button, a { width: 100%; text-align: center } main, header { width: 90% } }
