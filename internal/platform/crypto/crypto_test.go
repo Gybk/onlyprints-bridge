@@ -952,7 +952,7 @@ func TestDeriveSubkeyDistinctAndMatchesRFC5869(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[[32]byte]string{}
-	for _, d := range []string{DomainVID, DomainCSRF, DomainGrant, DomainExperiments} {
+	for _, d := range []string{DomainVID, DomainCSRF, DomainGrant, DomainExperiments, DomainIPHash} {
 		k, err := DeriveSubkey(master, d)
 		if err != nil {
 			t.Fatalf("%s: %v", d, err)
@@ -973,7 +973,7 @@ func TestDeriveSubkeyDistinctAndMatchesRFC5869(t *testing.T) {
 			t.Fatalf("%s: does not match stdlib HKDF-SHA256", d)
 		}
 	}
-	if DomainVID != "op-vid" || DomainCSRF != "op-csrf" || DomainGrant != "op-grant" || DomainExperiments != "op-exp" {
+	if DomainVID != "op-vid" || DomainCSRF != "op-csrf" || DomainGrant != "op-grant" || DomainExperiments != "op-exp" || DomainIPHash != "op-iph" {
 		t.Fatal("domain constants changed")
 	}
 }

@@ -2,17 +2,25 @@ package logging
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 )
 
-var secret = strings.Repeat("x", 24)
+const secret = "sup3r-" + "s3cret-v4lue" // split so secret scanners do not flag the fixture
 
 // withUserinfo builds scheme://user:<secret>@rest without a literal credential in the source.
 func withUserinfo(scheme, user, rest string) string {
@@ -156,8 +164,11 @@ func TestRedactsHeaderMapsAndURLs(t *testing.T) {
 	if strings.Contains(line, secret) {
 		t.Fatalf("header map or URL leaked: %s", line)
 	}
-	if !strings.Contains(line, "text/html") || !strings.Contains(line, "printer.local") || !strings.Contains(line, `"region":"eu"`) {
+	if !strings.Contains(line, "text/html") || !strings.Contains(line, `"region":"eu"`) {
 		t.Fatalf("benign data lost: %s", line)
+	}
+	if strings.Contains(line, "printer.local") {
+		t.Fatalf("mDNS host leaked: %s", line)
 	}
 }
 
@@ -382,5 +393,318 @@ func TestLogValuerDeepAndCyclicGroupsAreBounded(t *testing.T) {
 	}
 	if !strings.Contains(line, cycle) {
 		t.Fatalf("expected cycle marker for cyclic LogValuer: %s", line)
+	}
+}
+
+// Fixtures for provider-style secrets are concatenated so the literals never
+// appear in source (the public Bridge export audit forbids them).
+var providerSecrets = []string{
+	"wh" + "sec_" + "A1b2C3d4E5f6G7h8I9j0K1l2",
+	"sk" + "_live_" + "51Habc0123456789XYZabcdef",
+	"sk" + "_test_" + "51Habc0123456789XYZabcdef",
+	"rk" + "_live_" + "51Habc0123456789XYZabcdef",
+	"rk" + "_test_" + "51Habc0123456789XYZabcdef",
+}
+
+func TestMasksPersonalAndNetworkData(t *testing.T) {
+	cases := []struct {
+		name, in, leak, want string
+	}{
+		{"email", "notify alice.smith+tag@example.com now", "alice.smith", "notify " + Redacted + " now"},
+		{"public ipv4", "peer 203.0.113.7 rejected", "203.0.113.7", "peer " + Redacted + " rejected"},
+		{"ipv4 with port", "dial tcp 198.51.100.4:8889: refused", "198.51.100.4", "dial tcp " + Redacted + ":8889: refused"},
+		{"private ipv4", "lan 10.1.2.3", "10.1.2.3", "lan " + Redacted},
+		{"cgnat ipv4", "tailnet 100.64.1.2", "100.64.1.2", "tailnet " + Redacted},
+		{"ipv6 global", "peer 2001:db8::1 ok", "2001:db8::1", "peer " + Redacted + " ok"},
+		{"ipv6 full", "peer 2001:0db8:0000:0000:0000:ff00:0042:8329", "ff00:0042", "peer " + Redacted},
+		{"ipv6 bracketed port", "dial tcp [2001:db8:85a3::8a2e:370:7334]:443: timeout", "8a2e", "dial tcp " + Redacted + ":443: timeout"},
+		{"ipv6 ula", "bridge fd12:3456:789a::1", "fd12", "bridge " + Redacted},
+		{"ipv6 trailing punctuation", "peers fe80::, 2001:db8::1: refused", "2001", "peers " + Redacted + ", " + Redacted + ": refused"},
+		{"ipv6 link-local zone", "iface fe80::1ff:fe23:4567:890a%eth0 up", "fe80", "iface " + Redacted + " up"},
+		{"ipv4-mapped ipv6", "peer ::ffff:198.51.100.4", "198.51.100.4", "peer " + Redacted},
+		{"mdns host", "camera printer-h2s.local:322 down", "printer-h2s", "camera " + Redacted + ":322 down"},
+		{"legacy share path", "GET /s/abc123def456?x=1", "abc123def456", "GET /s/" + Redacted + "?x=1"},
+		{"share url", "open https://example.com/s/abc123def456", "abc123def456", "open https://example.com/s/" + Redacted},
+		{"media path", "read p/0123456789abcdef0123456789abcdef/whep", "0123456789abcdef", "read p/" + Redacted + "/whep"},
+	}
+	for _, c := range cases {
+		if got := MaskString(c.in); got != c.want || strings.Contains(got, c.leak) {
+			t.Errorf("%s: MaskString(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+	for _, s := range providerSecrets {
+		if got := MaskString("configured " + s + " ok"); got != "configured "+Redacted+" ok" {
+			t.Errorf("provider secret not masked: %q", got)
+		}
+	}
+}
+
+func TestKeepsBenignIdentifiers(t *testing.T) {
+	for _, s := range []string{
+		"0193c5a4-0000-7000-8000-000000000001",
+		"550e8400-e29b-41d4-a716-446655440000",
+		"0123456789abcdef0123456789abcdef",
+		"stream 0123456789abcdef0123456789abcdef",
+		"mediamtx 1.22.1",
+		"version sha-3b38ce6",
+		"2026-12-15T10:00:00Z",
+		"2026-12-15T10:00:00.123+01:00",
+		"started at 10:00:00",
+		"POST /api/v1/channels/{ref}/playback",
+		"PATCH /whep/s/{id}",
+		"retry in 1.5s",
+		"kid ed25519:0011",
+		"listen 127.0.0.1:8660",
+		"listen 0.0.0.0:8661",
+		"listen [::1]:8080",
+		"listen [::]:8080",
+		"localhost:8080",
+		"tz time.Local",
+	} {
+		if got := MaskString(s); got != s {
+			t.Errorf("benign value altered: %q -> %q", s, got)
+		}
+	}
+}
+
+type peerInfo struct {
+	Email string `json:"email"`
+	Peer  string
+	Path  string
+	Note  string
+}
+
+func TestMasksNetworkDataInCompositeValues(t *testing.T) {
+	p := peerInfo{Email: "bob@example.com", Peer: "[fd00::5]:443", Path: "/s/abc123def456", Note: "channel 0193c5a4-0000-7000-8000-000000000001"}
+	_, line := logOne(t, func(l *slog.Logger) {
+		l.Info("x",
+			"peer", p,
+			"nested", map[string]any{"a": map[string]any{"addr": "203.0.113.7", "host": "cam.local"}},
+			"list", []string{"fe80::1", "p/0123456789abcdef0123456789abcdef"},
+		)
+	})
+	for _, leak := range []string{"bob@", "fd00", "abc123def456", "203.0.113.7", "cam.local", "fe80", "0123456789abcdef"} {
+		if strings.Contains(line, leak) {
+			t.Errorf("composite value leaked %q: %s", leak, line)
+		}
+	}
+	if !strings.Contains(line, "0193c5a4-0000-7000-8000-000000000001") {
+		t.Errorf("uuid lost: %s", line)
+	}
+}
+
+const mediaHex = "0123456789abcdef0123456789abcdef"
+
+func TestSanitizesURLErrors(t *testing.T) {
+	ue := &url.Error{
+		Op:  "Post",
+		URL: "http://mediamtx:8889/p/" + mediaHex + "/whep?csrf=" + secret + "&page=2",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.9"), Port: 8889}, Err: syscall.ECONNREFUSED},
+	}
+	err := fmt.Errorf("whep upstream: %w", ue)
+	m, line := logOne(t, func(l *slog.Logger) { l.Warn("x", "err", err, "list", []any{err}) })
+	for _, leak := range []string{mediaHex, secret, "203.0.113.9"} {
+		if strings.Contains(line, leak) {
+			t.Errorf("url.Error leaked %q: %s", leak, line)
+		}
+	}
+	got, _ := m["err"].(string)
+	for _, want := range []string{"whep upstream: Post", "mediamtx:8889/p/" + Redacted + "/whep", "page=2", "connection refused"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("url.Error lost %q: %q", want, got)
+		}
+	}
+}
+
+// sqlStateErr mimics a driver error exposing SQLState(); its Error() deliberately
+// includes Detail so the test proves the sanitizer never relies on Error().
+type sqlStateErr struct {
+	Severity, Code, Message, Detail, Hint, Where, ConstraintName string
+}
+
+func (e *sqlStateErr) Error() string {
+	return e.Severity + ": " + e.Message + " (SQLSTATE " + e.Code + ") " + e.Detail + " " + e.Hint + " " + e.Where
+}
+
+func (e *sqlStateErr) SQLState() string { return e.Code }
+
+func TestSanitizesSQLStateErrors(t *testing.T) {
+	pe := &sqlStateErr{
+		Severity: "ERROR", Code: "23505",
+		Message:        `duplicate key value violates unique constraint "users_email_key"`,
+		Detail:         "Key (email)=(bob@example.com) already exists.",
+		Hint:           "hint-value-xyz",
+		Where:          "where-value-xyz",
+		ConstraintName: "users_email_key",
+	}
+	err := fmt.Errorf("create user: %w", pe)
+	m, line := logOne(t, func(l *slog.Logger) { l.Error("x", "err", err, "wrapped", struct{ Err error }{pe}) })
+	for _, leak := range []string{"bob", "already exists", "hint-value", "where-value"} {
+		if strings.Contains(line, leak) {
+			t.Errorf("SQLState error leaked %q: %s", leak, line)
+		}
+	}
+	want := `create user: ERROR: duplicate key value violates unique constraint "users_email_key" (SQLSTATE 23505)`
+	if m["err"] != want {
+		t.Errorf("SQLState error = %q, want %q", m["err"], want)
+	}
+	pe.Message = "invalid input for alice@example.com"
+	_, line = logOne(t, func(l *slog.Logger) { l.Error("x", "err", pe) })
+	if strings.Contains(line, "alice@") || !strings.Contains(line, "SQLSTATE 23505") {
+		t.Errorf("SQLState message not masked: %s", line)
+	}
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func TestErrKind(t *testing.T) {
+	wrapURL := func(err error) error {
+		return fmt.Errorf("ctx: %w", &url.Error{Op: "Post", URL: "http://mediamtx:8889/p/" + mediaHex + "/whep", Err: err})
+	}
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{nil, ""},
+		{context.Canceled, "canceled"},
+		{wrapURL(context.Canceled), "canceled"},
+		{context.DeadlineExceeded, "timeout"},
+		{wrapURL(context.DeadlineExceeded), "timeout"},
+		{os.ErrDeadlineExceeded, "timeout"},
+		{&net.OpError{Op: "read", Net: "tcp", Err: timeoutErr{}}, "timeout"},
+		{wrapURL(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}), "conn_refused"},
+		{&net.OpError{Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}, "conn_reset"},
+		{syscall.EPIPE, "conn_reset"},
+		{wrapURL(&net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "mediamtx", IsNotFound: true}}), "dns"},
+		{wrapURL(tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}), "tls"},
+		{wrapURL(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}), "tls"},
+		{x509.HostnameError{Certificate: &x509.Certificate{}, Host: "mediamtx"}, "tls"},
+		{tls.AlertError(42), "tls"},
+		{io.EOF, "eof"},
+		{wrapURL(io.ErrUnexpectedEOF), "eof"},
+		{errors.New("boom"), "other"},
+		// Windows reports WSA errno values instead of the POSIX constants.
+		{&net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connectex", Err: syscall.Errno(10061)}}, "conn_refused"},
+		{&os.SyscallError{Syscall: "wsarecv", Err: syscall.Errno(10054)}, "conn_reset"},
+		{&os.SyscallError{Syscall: "wsarecv", Err: syscall.Errno(10053)}, "conn_reset"},
+	}
+	for i, c := range cases {
+		if got := ErrKind(c.err); got != c.want {
+			t.Errorf("case %d ErrKind(%v) = %q, want %q", i, c.err, got, c.want)
+		}
+	}
+}
+
+func TestRedactingLoggerAsDefault(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var buf bytes.Buffer
+	slog.SetDefault(NewRedactingLogger(&buf, slog.LevelInfo))
+	slog.Info("x", "peer", "203.0.113.7", "token", secret)
+	log.Printf("legacy path /s/abc123def456 from 198.51.100.4")
+	out := buf.String()
+	for _, leak := range []string{"203.0.113.7", "abc123def456", "198.51.100.4", secret} {
+		if strings.Contains(out, leak) {
+			t.Errorf("default logger leaked %q: %s", leak, out)
+		}
+	}
+	if strings.Count(out, "\n") != 2 {
+		t.Errorf("expected two JSON lines from slog and log: %s", out)
+	}
+}
+
+func TestMasksPIIInsideURLComponents(t *testing.T) {
+	raw := "https://app.example/cb/p/" + mediaHex + "?email=bob@example.com&next=/s/abc123def456&ip=fd00::1&redirect=" +
+		url.QueryEscape(withUserinfo("https", "user", "host.example/x")) + "#/s/frag123token"
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ue := &url.Error{Op: "Get", URL: raw, Err: io.ErrUnexpectedEOF}
+	_, line := logOne(t, func(l *slog.Logger) { l.Info("x", "url", u, "url_val", *u, "err", ue) })
+	for _, leak := range []string{"bob", "abc123def456", "fd00", secret, "frag123token", mediaHex} {
+		if strings.Contains(line, leak) {
+			t.Errorf("URL component leaked %q: %s", leak, line)
+		}
+	}
+	if !strings.Contains(line, "app.example") {
+		t.Errorf("URL host lost: %s", line)
+	}
+}
+
+func TestCredentialPatternsWinOverPIIPatterns(t *testing.T) {
+	for _, s := range []string{
+		"auth Bearer abc/s/def/ghi",
+		"auth Bearer x/p/" + mediaHex + "/rest",
+		"auth Bearer y.local/rest",
+		"auth Bearer 203.0.113.7/rest",
+		"q token=bob@example.com/rest",
+	} {
+		got := MaskString(s)
+		for _, leak := range []string{"abc", "def", "ghi", "rest", mediaHex, "y.local", "bob", "203.0.113"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("credential partially leaked %q in %q -> %q", leak, s, got)
+			}
+		}
+	}
+}
+
+func TestSanitizesEveryErrorInTree(t *testing.T) {
+	mk := func(hex, csrf string) error {
+		return &url.Error{Op: "Delete", URL: "http://mediamtx:8889/p/" + hex + "/whep/x?csrf=" + csrf, Err: syscall.ECONNREFUSED}
+	}
+	pe := &sqlStateErr{Severity: "ERROR", Code: "23505", Message: "duplicate key", Detail: "Key (email)=(carol@example.com) already exists."}
+	hexB := "fedcba9876543210fedcba9876543210"
+	err := fmt.Errorf("sweep: %w", errors.Join(mk(mediaHex, "csrf-one-"+secret), fmt.Errorf("kick: %w", mk(hexB, "csrf-two-"+secret)), fmt.Errorf("db: %w", pe)))
+	m, line := logOne(t, func(l *slog.Logger) { l.Warn("x", "err", err) })
+	for _, leak := range []string{mediaHex, hexB, "csrf-one", "csrf-two", secret, "carol", "already exists"} {
+		if strings.Contains(line, leak) {
+			t.Errorf("error tree leaked %q: %s", leak, line)
+		}
+	}
+	got, _ := m["err"].(string)
+	for _, want := range []string{"sweep: Delete", "kick: Delete", "db: ERROR: duplicate key (SQLSTATE 23505)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("error tree lost %q: %q", want, got)
+		}
+	}
+}
+
+func TestMasksOpaqueURLsAndPlusEncodedValues(t *testing.T) {
+	for _, raw := range []string{
+		"mailto:bob%40example.com",
+		"mailto:bob%zz@example.com",
+		"https://app.example/cb?email=bob+tag@example.com&page=2",
+		"https://app.example/cb?bob+tag@example.com=1",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, line := logOne(t, func(l *slog.Logger) {
+			l.Info("x", "url", u, "err", &url.Error{Op: "Get", URL: raw, Err: io.EOF})
+		})
+		if strings.Contains(line, "bob") || strings.Contains(line, "tag") {
+			t.Errorf("%s leaked: %s", raw, line)
+		}
+	}
+}
+
+// cyclicErr unwraps into a *url.Error that wraps it again; Error() stays finite.
+type cyclicErr struct{ next error }
+
+func (e *cyclicErr) Error() string { return "cycle" }
+func (e *cyclicErr) Unwrap() error { return e.next }
+
+func TestCyclicErrorGraphTerminates(t *testing.T) {
+	c := &cyclicErr{}
+	c.next = &url.Error{Op: "Get", URL: "http://mediamtx:8889/p/" + mediaHex, Err: c}
+	_, line := logOne(t, func(l *slog.Logger) { l.Warn("x", "err", c, "url_err", c.next) })
+	if strings.Contains(line, mediaHex) {
+		t.Fatalf("cyclic error leaked: %s", line)
 	}
 }

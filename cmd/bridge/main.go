@@ -69,6 +69,7 @@ var directTypes = map[string]bool{"bambu_direct": true, "moonraker": true, "prus
 type session interface {
 	SendResult(context.Context, *crypto.SignedEnvelope) error
 	SendTelemetry(context.Context, *bridgev1.TelemetryV1) error
+	SendPrinters(context.Context, []bridgev1.PrinterInfo) error
 	Commands() <-chan bridgev1.CommandMessage
 	Done() <-chan struct{}
 	Heartbeat(ctx context.Context) (time.Time, error)
@@ -81,6 +82,7 @@ type bridgeApp struct {
 	id        *identity.Identity
 	roots     []ed25519.PublicKey
 	adapters  []adapter.PrinterAdapter
+	specs     []printerSpec
 	ctl       *publisher.Controller
 	verifier  *publisher.Verifier
 	policy    publisher.StartPolicy
@@ -127,7 +129,7 @@ func buildAdapters(specs []printerSpec, stateDir string) ([]adapter.PrinterAdapt
 		return nil, errors.New("actions_enabled is set on both bambu_ha and bambu_direct: disable actions_enabled on bambu_ha before migrating to bambu_direct")
 	}
 	for i, sp := range specs {
-		if !bridgev1.ValidRef(sp.LocalRef) {
+		if !bridgev1.ValidRef(sp.LocalRef) || leaksSecret(sp.LocalRef, specSecrets(sp)) {
 			return fail(i, errors.New("invalid or sensitive printer reference"))
 		}
 		if seen[sp.LocalRef] {
@@ -324,6 +326,72 @@ func withVideo(a adapter.PrinterAdapter, sp printerSpec, pinStore func() (*rtspg
 	return hybrid.New(a, cam)
 }
 
+// capabilityNames maps adapter capabilities onto the public printer whitelist.
+var capabilityNames = map[string]string{"video_h264": "camera", "telemetry": "telemetry", "chamber_light": "blink"}
+
+// specSecrets lists the local credentials of a printer entry: they must never
+// appear in anything the Bridge sends to the Control Plane.
+func specSecrets(sp printerSpec) []string {
+	out := []string{sp.AccessCode, sp.APIKey, sp.HAToken, sp.Serial}
+	for _, raw := range []string{sp.RTSPURL, sp.VideoRTSPURL, sp.BaseURL, sp.HAURL, sp.Go2RTCURL} {
+		if u, err := url.Parse(raw); err == nil && u.User != nil {
+			pass, _ := u.User.Password()
+			out = append(out, pass)
+		}
+	}
+	return slices.DeleteFunc(out, func(s string) bool { return strings.TrimSpace(s) == "" })
+}
+
+// minContainedSecret is the shortest secret checked by substring; shorter ones
+// only match exactly so a one-letter password cannot reject every reference.
+const minContainedSecret = 4
+
+func leaksSecret(s string, secrets []string) bool {
+	for _, secret := range secrets {
+		if strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(secret)) ||
+			len([]rune(strings.TrimSpace(secret))) >= minContainedSecret && lan.ContainsSecret(s, secret) {
+			return true
+		}
+	}
+	return false
+}
+
+// printerInfos describes the configured printers for the Control Plane using
+// only the egress whitelist: no host, serial, access code, API key, URL or
+// any local secret of the entry (also when it was typed into the model).
+func printerInfos(ads []adapter.PrinterAdapter, specs []printerSpec) []bridgev1.PrinterInfo {
+	out := make([]bridgev1.PrinterInfo, 0, min(len(ads), bridgev1.MaxPrinters))
+	for i, a := range ads {
+		if len(out) == bridgev1.MaxPrinters || i >= len(specs) {
+			break
+		}
+		sp := specs[i]
+		secrets := specSecrets(sp)
+		typ := sp.Type
+		if typ == "rtsp_generic" {
+			typ = "rtspgeneric"
+		}
+		p := bridgev1.PrinterInfo{LocalRef: a.LocalRef(), Vendor: a.Vendor(), Model: lan.Redact(a.Model(), secrets...), AdapterType: typ, Capabilities: []string{}}
+		for _, c := range a.Capabilities() {
+			if name, ok := capabilityNames[c]; ok {
+				p.Capabilities = append(p.Capabilities, name)
+			}
+		}
+		if _, err := bridgev1.ValidatePrinters([]bridgev1.PrinterInfo{p}); err != nil || leaksSecret(p.Vendor, secrets) {
+			p.Vendor = "generic" // e.g. a camera adapter without a configured vendor
+		}
+		clean, err := bridgev1.ValidatePrinters([]bridgev1.PrinterInfo{p})
+		if err != nil || leaksSecret(clean[0].LocalRef, secrets) {
+			continue
+		}
+		if leaksSecret(clean[0].Model, secrets) || leaksSecret(clean[0].Name, secrets) {
+			clean[0].Model, clean[0].Name = "", clean[0].LocalRef
+		}
+		out = append(out, clean[0])
+	}
+	return out
+}
+
 // whilePrintingPolicy allows a remote start only while the printer reports an
 // active print; unknown or unsupported telemetry fails closed.
 func whilePrintingPolicy(ctx context.Context, ad adapter.PrinterAdapter, _ *bridgev1.StreamStartPayload) error {
@@ -368,7 +436,7 @@ func buildBridge(cfg config.BridgeConfig, getenv func(string) string, logger *sl
 			closeAdapters(adapters)
 		}
 	}()
-	app := &bridgeApp{cfg: cfg, id: id, roots: roots, adapters: adapters, log: logger, keys: map[string]ed25519.PublicKey{}, minutes: lc.AutoOffMinutes}
+	app := &bridgeApp{cfg: cfg, id: id, roots: roots, adapters: adapters, specs: lc.Printers, log: logger, keys: map[string]ed25519.PublicKey{}, minutes: lc.AutoOffMinutes}
 	if app.minutes == 0 {
 		app.minutes = 10
 	}
@@ -453,6 +521,9 @@ func (a *bridgeApp) serveSession(ctx context.Context, s session) {
 		}
 	}()
 	actions := agent.Actions{Verifier: a.verifier, Adapters: a.adapters, Key: a.id.PrivateKey, Controller: a.ctl}
+	if err := s.SendPrinters(sctx, printerInfos(a.adapters, a.specs)); err != nil && sctx.Err() == nil {
+		a.log.Warn("printer sync failed", "err", err)
+	}
 	a.poll(sctx, s, time.Now)
 	go func() {
 		t := time.NewTicker(heartbeatInterval)
@@ -557,6 +628,7 @@ func run() int {
 		return 2
 	}
 	logger := logging.NewRedactingLogger(os.Stderr, cfg.LogLevel).With("service", "bridge", "version", version)
+	slog.SetDefault(logger)
 
 	ctx, stop := lifecycle.SignalContext(context.Background())
 	defer stop()

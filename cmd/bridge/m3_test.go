@@ -135,3 +135,5 @@ func TestBridgeActions(t *testing.T) {
 		t.Fatal("no telemetry")
 	}
 }
+
+func (s *fakeSession) SendPrinters(context.Context, []bridgev1.PrinterInfo) error { return nil }

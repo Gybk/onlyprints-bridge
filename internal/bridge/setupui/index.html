@@ -12,66 +12,92 @@
 <body>
   <header><strong>OnlyPrints</strong><span>Bridge / Настройка на этом компьютере</span></header>
   <main>
-    <h1>Подключите принтер</h1>
-    <p>Принтер и этот компьютер должны быть в одной сети. Пароли останутся на компьютере.</p>
-    <section>
-      <h2>Выберите устройство</h2>
-      <div id="saved" class="cards"></div>
-      <button id="discover">Найти принтеры в Wi-Fi</button>
+    <ol class="steps" aria-label="Шаги настройки">
+      <li id="tab-1" class="active">1. Принтер</li>
+      <li id="tab-2">2. Привязка</li>
+      <li id="tab-3">3. Готово</li>
+    </ol>
+
+    <section id="step-1">
+      <h1>Подключите принтер</h1>
+      <p>Принтер и этот компьютер должны быть в одной сети. Пароли и ключи остаются на этом компьютере.</p>
+      <div id="saved-block" hidden>
+        <h2>Уже подключены</h2>
+        <div id="saved" class="cards"></div>
+        <button id="continue" class="secondary">Продолжить без изменений →</button>
+      </div>
+      <h2>Принтеры в вашей сети</h2>
       <p id="found" role="status"></p>
-      <div id="devices" class="cards"></div>
-      <label>Или выберите вручную
-        <select id="type">
-          <option value="bambu_direct">Bambu Lab (без HA)</option>
-          <option value="moonraker">Klipper / Moonraker</option>
-          <option value="prusalink">PrusaLink</option>
-          <option value="octoprint">OctoPrint</option>
-          <option value="rtspgeneric">IP-камера RTSP</option>
-        </select>
-      </label>
-    </section>
-    <section id="settings">
-      <h2>Проверьте связь</h2>
-      <p id="editing" hidden>Оставьте секретные поля пустыми, чтобы сохранить прежние значения.</p>
-      <div class="grid">
+      <div id="devices" class="cards big-cards"></div>
+      <button id="discover" class="secondary">Повторить поиск</button>
+      <div class="probe">
+        <label>Не нашёлся в Wi-Fi? Введите IP принтера
+          <input id="probe-host" autocomplete="off" spellcheck="false" placeholder="192.168.1.50 или voron.local">
+        </label>
+        <button id="probe" class="secondary">Определить</button>
+      </div>
+
+      <div id="connect" class="panel" hidden>
+        <h2 id="connect-title">Принтер</h2>
+        <p id="editing" hidden>Оставьте секретные поля пустыми, чтобы сохранить прежние значения.</p>
+        <label id="serial-field">Серийный номер (Serial)<input id="serial" autocomplete="off" spellcheck="false" maxlength="32"></label>
+        <label id="access-field">LAN Access Code (8 символов)<input type="password" id="access" maxlength="8" autocomplete="new-password"></label>
+        <p id="access-hint" class="hint">На экране принтера: Настройки → WLAN → LAN Only Mode. Там же показан код из 8 символов.</p>
+        <label id="key">API-ключ<input type="password" id="api" autocomplete="new-password"></label>
+        <p id="policy" class="hint">Эфир можно запустить только во время печати. Название задания скрыто, управление принтером отключено.</p>
+        <button id="save" class="big">Подключить принтер</button>
+        <p id="check" role="status"></p>
+        <div id="changed" hidden>
+          <p>Ключ шифрования устройства изменился. Сверьте SHA-256 с владельцем устройства перед подтверждением.</p>
+          <code id="pin"></code>
+          <button id="trust">Сверил, принять новый ключ</button>
+        </div>
+      </div>
+
+      <details id="advanced"><summary>Ручная настройка и внешняя камера</summary>
+        <label>Тип устройства
+          <select id="type">
+            <option value="bambu_direct">Bambu Lab (без HA)</option>
+            <option value="moonraker">Klipper / Moonraker</option>
+            <option value="prusalink">PrusaLink</option>
+            <option value="octoprint">OctoPrint</option>
+            <option value="rtspgeneric">IP-камера RTSP</option>
+          </select>
+        </label>
         <label id="address"><span id="host-label">IP принтера</span><input id="host" autocomplete="off" spellcheck="false"></label>
         <label>Модель (необязательно)<input id="model" maxlength="40" autocomplete="off"></label>
-      </div>
-      <div id="bambu">
-        <div class="grid">
-          <label>Серийный номер (Serial)<input id="serial" autocomplete="off" spellcheck="false" maxlength="32"></label>
-          <label>LAN Access Code<input type="password" id="access" maxlength="8" autocomplete="new-password"></label>
-        </div>
-        <p>На экране принтера откройте «Настройки → LAN Only / Liveview». Введите код из 8 символов. Для встроенной камеры X1 или H2 укажите точную модель.</p>
-      </div>
-      <label id="key" hidden>API key (если требуется)<input type="password" id="api" autocomplete="new-password"></label>
-      <label><span id="camera-label">Внешняя камера RTSP (необязательно)</span>
-        <input id="camera" type="password" autocomplete="new-password" placeholder="rtsp://user:password@camera.local:554/live">
-      </label>
-      <p id="policy">Эфир можно запустить только во время печати. Название задания скрыто, управление принтером отключено.</p>
-      <div class="row">
-        <button id="test">Проверить подключение</button>
-        <button id="save" class="secondary">Сохранить принтер</button>
-      </div>
-      <p id="check" role="status"></p>
-      <div id="changed" hidden>
-        <code id="pin"></code>
-        <button id="trust">Сверил, принять новый ключ</button>
-      </div>
+        <label><span id="camera-label">Внешняя камера RTSP (необязательно)</span>
+          <input id="camera" type="password" autocomplete="new-password" placeholder="rtsp://camera.local:554/live">
+        </label>
+        <button id="test" class="secondary">Только проверить связь</button>
+      </details>
     </section>
-    <section id="pairing">
-      <h2>Привяжите Bridge к OnlyPrints</h2>
-      <p id="guide">Сохраните принтер, затем получите одноразовый код на 10 минут.</p>
-      <button id="start" disabled>Получить код привязки</button>
+
+    <section id="step-2" hidden>
+      <h1>Привяжите Bridge к OnlyPrints</h1>
+      <p id="status" role="status"></p>
       <div id="challenge" hidden>
         <strong id="code"></strong>
-        <a id="link" target="_blank" rel="noopener noreferrer">Открыть OnlyPrints и подтвердить ↗</a>
-        <p>Проверьте канал, нажмите «Привязать Bridge» и подтвердите вход с Passkey. Вернитесь сюда и сравните отпечаток с тем, что показан на сайте.</p>
-        <code id="fingerprint"></code>
-        <button id="confirm" hidden>Отпечаток совпадает, привязать</button>
+        <a id="link" class="button big" target="_blank" rel="noopener noreferrer">Открыть OnlyPrints и подтвердить ↗</a>
+        <p class="hint">На сайте нажмите «Привязать Bridge» и подтвердите вход с Passkey. Эта страница обновится сама.</p>
       </div>
-      <p id="status" role="status"></p>
-      <button id="finish" hidden>Запустить Bridge</button>
+      <div id="verify" hidden>
+        <p>Сайт подтвердил код. Сравните отпечаток с тем, что показан на сайте:</p>
+        <code id="fingerprint"></code>
+        <button id="confirm" class="big">Отпечаток совпадает — запустить Bridge</button>
+      </div>
+      <div class="row">
+        <button id="restart" class="secondary" hidden>Получить новый код</button>
+        <button id="back" class="secondary">← К принтерам</button>
+      </div>
+    </section>
+
+    <section id="step-3" hidden>
+      <h1>Готово!</h1>
+      <p id="done" class="ok" role="status">Готово! Принтер подключён. Через пару секунд он автоматически появится в вашей студии OnlyPrints.</p>
+      <button id="finish" class="big" hidden>Перезапустить Bridge</button>
+      <a id="studio" class="button big" target="_blank" rel="noopener noreferrer">Открыть студию OnlyPrints ↗</a>
+      <p class="hint">Bridge работает в фоне. После запуска эту вкладку можно закрыть.</p>
     </section>
   </main>
 </body>

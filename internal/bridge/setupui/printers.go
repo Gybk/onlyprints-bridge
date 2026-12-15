@@ -2,6 +2,7 @@ package setupui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -77,7 +78,7 @@ func (s *Server) state() (any, error) {
 		}
 		items = append(items, printerSummary{p.Type, p.LocalRef, p.Model, host, p.AccessCode != "", p.APIKey != ""})
 	}
-	return map[string]any{"printers": items, "paired": s.paired()}, nil
+	return map[string]any{"printers": items, "paired": s.paired(), "control_url": s.opts.ControlURL + "/admin"}, nil
 }
 
 var errPrinter = errors.New("Проверьте адрес, модель и параметры доступа. Возможно, принтер уже добавлен.")
@@ -175,7 +176,7 @@ func (s *Server) printer(ctx context.Context, in printerInput, save bool) (any, 
 		return nil, errPrinter
 	}
 	ads, err := s.opts.Build(lc.Printers, s.opts.StateDir)
-	if err != nil {
+	if err != nil || index >= len(ads) {
 		return nil, errPrinter
 	}
 	for _, a := range ads {
@@ -183,15 +184,45 @@ func (s *Server) printer(ctx context.Context, in printerInput, save bool) (any, 
 			defer c.Close()
 		}
 	}
-	if save {
-		if err := SaveLocalConfig(s.opts.AdaptersPath, lc); err != nil {
-			return nil, errors.New("Не удалось записать adapters.json. Проверьте права доступа и место на диске.")
-		}
-		return map[string]string{"message": "Принтер сохранён."}, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return s.probe(ctx, ads[index])
+	res, err := s.probe(probeCtx, ads[index])
+	if err != nil {
+		authCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		defer cancel()
+		if s.needsKey(authCtx, lc.Printers[index]) {
+			return nil, errAuthRequired
+		}
+		return nil, err
+	}
+	if !save || res["pin"] != "" {
+		// A changed device key is saved only after the owner confirms it and connects again.
+		return res, nil
+	}
+	if err := SaveLocalConfig(s.opts.AdaptersPath, lc); err != nil {
+		return nil, errors.New("Не удалось записать adapters.json. Проверьте права доступа и место на диске.")
+	}
+	return map[string]any{"message": res["message"] + " Принтер сохранён.", "saved": true}, nil
+}
+
+var errAuthRequired = codedError{"auth_required", "Принтер просит API-ключ. Введите его и подключите снова."}
+
+// authPaths are endpoints that answer 401/403 when the REST API needs a key.
+var authPaths = map[string]string{"moonraker": "/printer/info", "prusalink": "/api/version", "octoprint": "/api/version"}
+
+// needsKey reports whether a REST printer rejected the (possibly empty) key.
+func (s *Server) needsKey(ctx context.Context, p PrinterSpec) bool {
+	path, ok := authPaths[p.Type]
+	if !ok || p.BaseURL == "" {
+		return false
+	}
+	base, err := lan.ParseBaseURL(p.BaseURL)
+	if err != nil {
+		return false
+	}
+	var ignored json.RawMessage
+	status, _ := lan.GetJSON(ctx, lan.HTTPClient(), base+path, p.APIKey, &ignored)
+	return status == 401 || status == 403
 }
 
 type pinDevice interface {
@@ -205,12 +236,12 @@ type pinChange struct {
 	expires time.Time
 }
 
-func (s *Server) changed(ref string, d pinDevice) (any, error) {
+func (s *Server) changed(ref string, d pinDevice) (map[string]string, error) {
 	s.pending = pinChange{ref, d, time.Now().Add(2 * time.Minute)}
 	return map[string]string{"pin": d.PendingSPKI(), "message": "Ключ устройства изменился. Сверьте SHA-256 с владельцем перед подтверждением."}, nil
 }
 
-func (s *Server) probe(ctx context.Context, a adapter.PrinterAdapter) (any, error) {
+func (s *Server) probe(ctx context.Context, a adapter.PrinterAdapter) (map[string]string, error) {
 	tel := a
 	var video adapter.PrinterAdapter
 	if h, ok := a.(*hybrid.Adapter); ok {

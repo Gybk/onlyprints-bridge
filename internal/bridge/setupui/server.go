@@ -150,7 +150,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err := s.api(w, r)
 		if err != nil {
 			w.WriteHeader(400)
-			result = map[string]string{"error": err.Error()}
+			body := map[string]string{"error": err.Error()}
+			var ce codedError
+			if errors.As(err, &ce) {
+				body["code"] = ce.code
+			}
+			result = body
 		}
 		json.NewEncoder(w).Encode(result)
 		return
@@ -174,6 +179,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// discoveredNeedsAuth hints which discovered kinds need a key before the first
+// connect; Moonraker is tried without one and asks for it only on 401/403.
+var discoveredNeedsAuth = map[string]bool{"bambu_direct": true, "prusalink": true, "octoprint": true}
+
+// discoveredSchemes: mDNS adverts carry no TLS hint, so REST printers start on http
+// (an https printer is reached through /api/probe or the manual URL).
+var discoveredSchemes = map[string]string{"moonraker": "http", "prusalink": "http", "octoprint": "http", "rtspgeneric": "rtsp"}
+
+// codedError adds a machine-readable code to a user-facing error.
+type codedError struct{ code, msg string }
+
+func (e codedError) Error() string { return e.msg }
+
 func (s *Server) paired() bool { return s.id.DeviceID != uuid.Nil && s.id.ChannelID != uuid.Nil }
 
 func (s *Server) api(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -191,13 +209,17 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) (any, error) {
 	case "/api/discover":
 		type localResult struct {
 			discovery.DiscoveredPrinter
-			Serial string `json:"serial,omitempty"`
+			Serial    string `json:"serial,omitempty"`
+			NeedsAuth bool   `json:"needs_auth"`
+			Scheme    string `json:"scheme,omitempty"`
 		}
 		results := []localResult{}
 		for _, p := range discovery.Scan(ctx) {
-			results = append(results, localResult{p, p.Serial})
+			results = append(results, localResult{p, p.Serial, discoveredNeedsAuth[p.Kind], discoveredSchemes[p.Kind]})
 		}
 		return results, nil
+	case "/api/probe":
+		return s.probeHost(ctx, in.Host)
 	case "/api/printers", "/api/test-printer":
 		return s.printer(ctx, in, r.URL.Path == "/api/printers")
 	case "/api/confirm-spki":

@@ -45,6 +45,7 @@ const (
 	TypeCommand       = "command"
 	TypeCommandResult = "command_result"
 	TypeTelemetry     = "telemetry"
+	TypePrinters      = "printers"
 )
 
 // FrameHeader peeks only the message type before strict typed decoding.
