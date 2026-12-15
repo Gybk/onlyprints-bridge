@@ -41,3 +41,13 @@ func TestSetupFlags(t *testing.T) {
 		t.Fatal("noninteractive flags")
 	}
 }
+
+func TestBridgeConfigDesktopDefault(t *testing.T) {
+	cfg, err := bridgeConfig(true, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("bridgeConfig(desktop=true): %v", err)
+	}
+	if !filepath.IsAbs(cfg.StateDir) || filepath.Base(cfg.StateDir) != "onlyprints-bridge" {
+		t.Fatalf("unexpected StateDir: %q", cfg.StateDir)
+	}
+}

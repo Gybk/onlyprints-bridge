@@ -90,18 +90,14 @@ func openBrowser(address string) error {
 	return nil
 }
 
-func interactive() bool {
-	st, err := os.Stdin.Stat()
-	if err != nil || st.Mode()&os.ModeCharDevice == 0 {
-		return false
-	}
-	null, err := os.Stat(os.DevNull)
-	return err == nil && !os.SameFile(st, null)
-}
-
 func bridgeConfig(desktop bool, getenv func(string) string) (config.BridgeConfig, error) {
-	if desktop && getenv("OP_BRIDGE_STATE_DIR") == "" {
-		if _, err := os.Stat("/var/lib/onlyprints-bridge/device.key"); runtime.GOOS == "windows" || errors.Is(err, os.ErrNotExist) {
+	if (desktop || runtime.GOOS == "windows") && getenv("OP_BRIDGE_STATE_DIR") == "" {
+		useUserDir := runtime.GOOS == "windows"
+		if !useUserDir {
+			_, err := os.Stat("/var/lib/onlyprints-bridge/device.key")
+			useUserDir = errors.Is(err, os.ErrNotExist)
+		}
+		if useUserDir {
 			dir, err := os.UserConfigDir()
 			if err != nil {
 				return config.BridgeConfig{}, err
