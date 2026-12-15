@@ -45,6 +45,8 @@ const (
 	TypeCommand       = "command"
 	TypeCommandResult = "command_result"
 	TypeTelemetry     = "telemetry"
+	TypeModelChunk    = "model_chunk"
+	TypeModelClear    = "model_clear"
 	TypePrinters      = "printers"
 )
 

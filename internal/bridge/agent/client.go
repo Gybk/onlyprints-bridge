@@ -26,6 +26,7 @@ import (
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/identity"
 	"github.com/onlyprints/onlyprints-bridge/internal/platform/crypto"
 	"github.com/onlyprints/onlyprints-bridge/internal/protocol/bridgev1"
+	"github.com/onlyprints/onlyprints-bridge/internal/protocol/model3d"
 )
 
 const (
@@ -600,6 +601,59 @@ func (c *Client) SendTelemetry(ctx context.Context, tel *bridgev1.TelemetryV1) e
 	}
 	msg.Telemetry.Sanitize(true)
 	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	return c.writeText(ctx, raw)
+}
+
+// SendModel splits a verified gzip-compressed OP3D payload into bounded frames
+// and sends them sequentially to the Control Plane.
+func (c *Client) SendModel(ctx context.Context, localRef, modelHash string, meshGzip []byte) error {
+	if !bridgev1.ValidRef(localRef) || !bridgev1.ValidSHA256Hex(modelHash) ||
+		len(meshGzip) == 0 || len(meshGzip) > model3d.MaxGzipBytes {
+		return errors.New("bridge/agent: invalid model upload")
+	}
+	totalInt := (len(meshGzip) + bridgev1.MaxModelChunkBytes - 1) / bridgev1.MaxModelChunkBytes
+	if totalInt <= 0 || totalInt > bridgev1.MaxModelChunks {
+		return errors.New("bridge/agent: model exceeds chunk limit")
+	}
+	total := uint16(totalInt)
+	for seq := uint16(0); seq < total; seq++ {
+		start := int(seq) * bridgev1.MaxModelChunkBytes
+		end := start + bridgev1.MaxModelChunkBytes
+		if end > len(meshGzip) {
+			end = len(meshGzip)
+		}
+		msg := bridgev1.ModelChunkMessage{
+			Type:      bridgev1.TypeModelChunk,
+			LocalRef:  localRef,
+			ModelHash: modelHash,
+			Seq:       seq,
+			Total:     total,
+			Data:      meshGzip[start:end],
+		}
+		raw, err := json.Marshal(msg)
+		if err != nil {
+			return err
+		}
+		if err := c.writeText(ctx, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SendModelClear removes the active 3D print model on the channel when the job
+// returns to idle or clears.
+func (c *Client) SendModelClear(ctx context.Context, localRef string) error {
+	if !bridgev1.ValidRef(localRef) {
+		return errors.New("bridge/agent: invalid local_ref")
+	}
+	raw, err := json.Marshal(bridgev1.ModelClearMessage{
+		Type:     bridgev1.TypeModelClear,
+		LocalRef: localRef,
+	})
 	if err != nil {
 		return err
 	}

@@ -50,6 +50,21 @@ type ActionResult struct {
 	Restored   bool
 }
 
+// PrintModel carries a compressed OP3D mesh extracted from an active print job.
+type PrintModel struct {
+	SHA256      string // 64 lowercase hex characters of OP3DBytes
+	OP3DBytes   []byte // gzip-compressed OP3D v1 binary payload
+	FilamentRGB string // optional "#RRGGBB" filament color
+	SourceKind  string // "3mf" | "gcode" | "stl"
+}
+
+// ModelProvider is optionally implemented by adapters that can retrieve a 3D mesh
+// for the active print job without leaking LAN URLs, credentials, or file names.
+type ModelProvider interface {
+	ActiveJobKey(ctx context.Context) (string, error)
+	FetchPrintModel(ctx context.Context, jobKey string) (*PrintModel, error)
+}
+
 // PrinterAdapter isolates vendor-specific printer and Home Assistant integrations
 // behind a uniform, safe local contract.
 type PrinterAdapter interface {

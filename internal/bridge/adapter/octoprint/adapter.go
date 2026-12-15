@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/lan"
 	"github.com/onlyprints/onlyprints-bridge/internal/protocol/bridgev1"
@@ -15,7 +16,13 @@ import (
 type Config = lan.RESTConfig
 
 // Adapter is a telemetry-only PrinterAdapter for OctoPrint.
-type Adapter struct{ *lan.REST }
+type Adapter struct {
+	*lan.REST
+	mu     sync.Mutex
+	status string
+	origin string
+	path   string
+}
 
 // New validates cfg; Vendor defaults to "octoprint".
 func New(cfg Config) (*Adapter, error) {
@@ -23,13 +30,15 @@ func New(cfg Config) (*Adapter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Adapter{r}, nil
+	return &Adapter{REST: r}, nil
 }
 
 type jobResponse struct {
 	Job struct {
 		File struct {
-			Name string `json:"name"`
+			Name   string `json:"name"`
+			Origin string `json:"origin"`
+			Path   string `json:"path"`
 		} `json:"file"`
 	} `json:"job"`
 	Progress struct {
@@ -96,6 +105,15 @@ func (a *Adapter) Telemetry(ctx context.Context) (*bridgev1.TelemetryV1, error) 
 	t.NozzleTarget = lan.Float(p.Temperature.Tool0.Target, 0, 600)
 	t.BedTemp = lan.Float(p.Temperature.Bed.Actual, -50, 300)
 	t.BedTarget = lan.Float(p.Temperature.Bed.Target, 0, 300)
+	filePath := j.Job.File.Path
+	if filePath == "" {
+		filePath = j.Job.File.Name
+	}
+	a.mu.Lock()
+	a.status = t.Status
+	a.origin = j.Job.File.Origin
+	a.path = filePath
+	a.mu.Unlock()
 	if a.ShowTaskName() {
 		t.TaskName = lan.BaseName(j.Job.File.Name)
 	}

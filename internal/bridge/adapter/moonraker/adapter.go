@@ -5,6 +5,7 @@ package moonraker
 
 import (
 	"context"
+	"sync"
 
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/lan"
 	"github.com/onlyprints/onlyprints-bridge/internal/protocol/bridgev1"
@@ -16,7 +17,12 @@ const queryPath = "/printer/objects/query?print_stats&display_status&extruder&he
 type Config = lan.RESTConfig
 
 // Adapter is a telemetry-only PrinterAdapter for Moonraker.
-type Adapter struct{ *lan.REST }
+type Adapter struct {
+	*lan.REST
+	mu       sync.Mutex
+	status   string
+	filename string
+}
 
 // New validates cfg; Vendor defaults to "klipper".
 func New(cfg Config) (*Adapter, error) {
@@ -24,7 +30,7 @@ func New(cfg Config) (*Adapter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Adapter{r}, nil
+	return &Adapter{REST: r}, nil
 }
 
 type heater struct {
@@ -103,6 +109,10 @@ func (a *Adapter) Telemetry(ctx context.Context) (*bridgev1.TelemetryV1, error) 
 	t.NozzleTarget = lan.Float(s.Extruder.Target, 0, 600)
 	t.BedTemp = lan.Float(s.HeaterBed.Temperature, -50, 300)
 	t.BedTarget = lan.Float(s.HeaterBed.Target, 0, 300)
+	a.mu.Lock()
+	a.status = t.Status
+	a.filename = ps.Filename
+	a.mu.Unlock()
 	if a.ShowTaskName() {
 		t.TaskName = lan.BaseName(ps.Filename)
 	}

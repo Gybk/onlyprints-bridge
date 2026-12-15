@@ -178,6 +178,35 @@ func GetJSON(ctx context.Context, c *http.Client, rawURL, apiKey string, out any
 	return resp.StatusCode, nil
 }
 
+// GetBytes fetches a bounded binary payload. Non-200 or oversized responses
+// return ErrUnavailable; errors never contain the URL or the key.
+func GetBytes(ctx context.Context, c *http.Client, rawURL, apiKey string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, ErrUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if apiKey != "" {
+		req.Header.Set("X-Api-Key", apiKey)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxBody))
+		return nil, ErrUnavailable
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil || int64(len(b)) > maxBytes {
+		return nil, ErrUnavailable
+	}
+	return b, nil
+}
+
 // Float drops NaN/Inf/out-of-range readings and rounds to 0.1.
 func Float(v *float64, lo, hi float64) *float64 {
 	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v < lo || *v > hi {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter"
 	"github.com/onlyprints/onlyprints-bridge/internal/protocol/bridgev1"
+	"github.com/onlyprints/onlyprints-bridge/internal/protocol/model3d"
 )
 
 const (
@@ -182,4 +183,34 @@ func (a *Adapter) blinkChamberLight(raw json.RawMessage) *adapter.ActionResult {
 		PriorState: prior,
 		Restored:   true,
 	}
+}
+
+// ActiveJobKey returns a simulated active print key.
+func (a *Adapter) ActiveJobKey(_ context.Context) (string, error) {
+	return "fake-job-1", nil
+}
+
+// FetchPrintModel generates a deterministic tetrahedron OP3D mesh for tests.
+func (a *Adapter) FetchPrintModel(_ context.Context, jobKey string) (*adapter.PrintModel, error) {
+	if jobKey == "" {
+		return nil, adapter.ErrUnsupported
+	}
+	m := &model3d.Mesh{
+		Vertices: []model3d.Vec3{
+			{X: 0, Y: 0, Z: 0},
+			{X: 30, Y: 0, Z: 0},
+			{X: 15, Y: 26, Z: 0},
+			{X: 15, Y: 9, Z: 28},
+		},
+		Triangles: [][3]uint32{
+			{0, 2, 1},
+			{0, 1, 3},
+			{1, 2, 3},
+			{2, 0, 3},
+		},
+		FilamentRGB: [3]byte{0x22, 0xc5, 0x5e},
+		HasColor:    true,
+		SourceKind:  "mesh",
+	}
+	return adapter.BuildPrintModel(m, "")
 }
