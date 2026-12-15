@@ -1,5 +1,7 @@
 # OnlyPrints Bridge
 
+> [Русская инструкция для стримеров (Russian Guide)](README.ru.md)
+
 **OnlyPrints Bridge** is a lightweight, outbound-only agent that connects your 3D printer and camera on your local network to [OnlyPrints](https://onlyprints.cc) - with **no router port forwarding**, **no Home Assistant required**, and a **guided browser setup wizard**.
 
 ---
