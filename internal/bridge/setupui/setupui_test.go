@@ -15,7 +15,9 @@ import (
 	"testing"
 
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter"
+	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/hybrid"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/moonraker"
+	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/mjpeg"
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter/rtspgeneric"
 )
 
@@ -385,5 +387,76 @@ func TestWizardKeepsHTTPS(t *testing.T) {
 	}
 	if discoveredSchemes["moonraker"] != "http" || discoveredSchemes["bambu_direct"] != "" {
 		t.Fatal("discover scheme hints")
+	}
+}
+
+func TestMoonrakerAutoDiscoversMJPEG(t *testing.T) {
+	fakeFFmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	check(t, os.WriteFile(fakeFFmpeg, []byte("ok"), 0o700))
+	t.Setenv("OP_BRIDGE_FFMPEG_PATH", fakeFFmpeg)
+
+	frame := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xff, 0xd9}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/printer/objects/query", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"result": map[string]any{
+				"status": map[string]any{
+					"print_stats": map[string]any{"state": "standby"},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/server/webcams/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"result": map[string]any{
+				"webcams": []map[string]any{
+					{"enabled": true, "service": "mjpegstreamer", "stream_url": "/webcam/?action=stream"},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/webcam/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+		_, _ = w.Write([]byte("--frame\r\nContent-Type: image/jpeg\r\n\r\n"))
+		_, _ = w.Write(frame)
+		_, _ = w.Write([]byte("\r\n--frame--\r\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	s := openTest(t, Options{
+		Build: func(specs []PrinterSpec, _ string) ([]adapter.PrinterAdapter, error) {
+			var out []adapter.PrinterAdapter
+			for _, sp := range specs {
+				a, err := moonraker.New(moonraker.Config{LocalRef: sp.LocalRef, Model: sp.Model, BaseURL: sp.BaseURL})
+				if err != nil {
+					return nil, err
+				}
+				if sp.VideoMJPEGURL != "" {
+					cam, err := mjpeg.New(mjpeg.Config{LocalRef: sp.LocalRef, Vendor: "klipper", Model: sp.Model, StreamURL: sp.VideoMJPEGURL})
+					if err != nil {
+						return nil, err
+					}
+					h, err := hybrid.New(a, cam)
+					if err != nil {
+						return nil, err
+					}
+					out = append(out, h)
+				} else {
+					out = append(out, a)
+				}
+			}
+			return out, nil
+		},
+	})
+
+	body := s.call(t, "/api/printers", `{"type":"moonraker","local_ref":"creality-1","model":"K1","host":"`+srv.URL+`"}`, 200)
+	if !strings.Contains(body, "MJPEG") || !strings.Contains(body, `"saved":true`) {
+		t.Fatalf("unexpected response: %s", body)
+	}
+	lc, err := LoadLocalConfig(s.opts.AdaptersPath)
+	check(t, err)
+	if len(lc.Printers) != 1 || lc.Printers[0].VideoMJPEGURL != srv.URL+"/webcam/?action=stream" {
+		t.Fatalf("expected auto-discovered VideoMJPEGURL, got %+v", lc.Printers)
 	}
 }

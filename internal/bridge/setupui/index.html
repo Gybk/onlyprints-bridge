@@ -62,12 +62,13 @@
             <option value="prusalink">PrusaLink</option>
             <option value="octoprint">OctoPrint</option>
             <option value="rtspgeneric">IP-камера RTSP</option>
+            <option value="mjpeg">IP-камера MJPEG (HTTP)</option>
           </select>
         </label>
         <label id="address"><span id="host-label">IP принтера</span><input id="host" autocomplete="off" spellcheck="false"></label>
         <label>Модель (необязательно)<input id="model" maxlength="40" autocomplete="off"></label>
-        <label><span id="camera-label">Внешняя камера RTSP (необязательно)</span>
-          <input id="camera" type="password" autocomplete="new-password" placeholder="rtsp://camera.local:554/live">
+        <label><span id="camera-label">Внешняя камера RTSP или MJPEG (необязательно)</span>
+          <input id="camera" type="password" autocomplete="new-password" placeholder="rtsp://camera.local:554/live или http://192.168.1.50:8080/?action=stream">
         </label>
         <button id="test" class="secondary">Только проверить связь</button>
       </details>

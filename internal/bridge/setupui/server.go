@@ -95,7 +95,7 @@ func Listen(addr string, o Options) (*Server, error) {
 func (s *Server) URL() string { return "http://" + s.listener.Addr().String() + "/#t=" + s.token }
 
 func (s *Server) Serve(ctx context.Context) error {
-	h := &http.Server{Handler: s, ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
+	h := &http.Server{Handler: s, ReadTimeout: 5 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
 	result := make(chan error, 1)
 	go func() { result <- h.Serve(s.listener) }()
 	select {

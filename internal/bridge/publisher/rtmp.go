@@ -41,9 +41,11 @@ const (
 // ErrSource reports a source that does not carry usable H.264.
 var ErrSource = errors.New("publisher: unusable video source")
 
-// RTMPPusher streamcopies H.264 from RTSP(S) or fMP4-over-HTTP into an RTMPS publisher.
+// RTMPPusher streamcopies H.264 from RTSP(S) or fMP4-over-HTTP into an RTMPS publisher,
+// and transcodes HTTP MJPEG streams to H.264 via a local ffmpeg binary.
 type RTMPPusher struct {
 	HTTPClient *http.Client
+	FFmpegPath func(context.Context) (string, error)
 }
 
 // Push implements MediaPusher.
@@ -64,6 +66,8 @@ func (p *RTMPPusher) Push(ctx context.Context, src adapter.VideoSource, dst Targ
 			hc = lan.StreamHTTPClient()
 		}
 		return pushFMP4(ctx, hc, src, sink)
+	case adapter.ContainerMJPEG:
+		return p.pushMJPEG(ctx, src, sink)
 	default:
 		return fmt.Errorf("%w: container %q", ErrSource, src.Container)
 	}

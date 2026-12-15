@@ -4,7 +4,7 @@
   history.replaceState(null, "", "/");
   const $ = id => document.getElementById(id);
   const csrf = document.querySelector('meta[name="csrf"]').content;
-  const names = { bambu_direct: "Bambu Lab", moonraker: "Klipper", prusalink: "PrusaLink", octoprint: "OctoPrint", rtspgeneric: "IP-камера" };
+  const names = { bambu_direct: "Bambu Lab", moonraker: "Klipper", prusalink: "PrusaLink", octoprint: "OctoPrint", rtspgeneric: "IP-камера", mjpeg: "MJPEG-камера" };
   let ref, printers = [], paired = false, timer, busy = false, retry;
 
   class ApiError extends Error {
@@ -78,7 +78,7 @@
   }
 
   function select(kind, saved, found) {
-    const bambu = kind === "bambu_direct", camera = kind === "rtspgeneric", rest = !bambu && !camera;
+    const bambu = kind === "bambu_direct", rtspCam = kind === "rtspgeneric", mjpegCam = kind === "mjpeg", camera = rtspCam || mjpegCam, rest = !bambu && !camera;
     $("type").value = kind;
     ref = saved?.local_ref || nextRef();
     $("connect").hidden = false;
@@ -89,7 +89,8 @@
     $("key").hidden = !rest || (kind === "moonraker" && !found?.needs_auth && !saved?.has_api_key);
     $("address").hidden = camera;
     $("host-label").textContent = bambu ? "IP принтера" : "Адрес принтера с портом";
-    $("camera-label").textContent = camera ? "Полный RTSP-адрес камеры" : "Внешняя камера RTSP (необязательно)";
+    $("camera-label").textContent = mjpegCam ? "Полный HTTP-адрес MJPEG-камеры" : rtspCam ? "Полный RTSP-адрес камеры" : "Внешняя камера RTSP или MJPEG (необязательно)";
+    $("camera").placeholder = mjpegCam ? "http://192.168.1.50:8080/?action=stream" : "rtsp://camera.local:554/live или http://...";
     $("host").placeholder = kind === "moonraker" ? "http://printer.local:7125" : "printer.local";
     $("model").value = saved?.model || found?.model || "";
     $("serial").value = found?.serial || "";
@@ -154,7 +155,7 @@
   async function connect() {
     retry = connect;
     $("changed").hidden = true;
-    message("check", "Подключаемся к принтеру…");
+    message("check", "Подключаемся к принтеру и проверяем камеру…");
     let result;
     try {
       result = await api("printers", fields());

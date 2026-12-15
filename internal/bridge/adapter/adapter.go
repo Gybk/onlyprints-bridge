@@ -15,8 +15,9 @@ import (
 
 // Video source containers understood by the Bridge publisher.
 const (
-	ContainerRTSP = "rtsp" // RTSP/RTSPS, read with gortsplib
-	ContainerFMP4 = "fmp4" // progressive fragmented MP4 over local HTTP (go2rtc)
+	ContainerRTSP  = "rtsp"  // RTSP/RTSPS, read with gortsplib
+	ContainerFMP4  = "fmp4"  // progressive fragmented MP4 over local HTTP (go2rtc)
+	ContainerMJPEG = "mjpeg" // HTTP multipart/x-mixed-replace MJPEG stream over local LAN
 )
 
 var (
