@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/onlyprints/onlyprints-bridge/internal/bridge/adapter"
@@ -274,5 +275,115 @@ func TestIdentityPermissions(t *testing.T) {
 		if st.Mode().Perm() != mode {
 			t.Fatal("unexpected permissions", name)
 		}
+	}
+}
+
+func TestSaveTestsFirstAndAsksForKey(t *testing.T) {
+	var key atomic.Value
+	key.Store("")
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "moon-fixture" {
+			key.Store(r.Header.Get("X-Api-Key"))
+			w.WriteHeader(401)
+			w.Write([]byte(`{"error":{"code":401,"message":"Unauthorized"}}`))
+			return
+		}
+		w.Write([]byte(`{"result":{"status":{"print_stats":{"state":"standby"}}}}`))
+	}))
+	defer target.Close()
+	s := openTest(t, Options{Build: func(specs []PrinterSpec, _ string) ([]adapter.PrinterAdapter, error) {
+		var out []adapter.PrinterAdapter
+		for _, sp := range specs {
+			a, err := moonraker.New(moonraker.Config{LocalRef: sp.LocalRef, BaseURL: sp.BaseURL, APIKey: sp.APIKey})
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, a)
+		}
+		return out, nil
+	}})
+	path := filepath.Join(s.id.StateDir, "adapters.json")
+	body := `{"type":"moonraker","local_ref":"printer-1","host":"` + target.URL + `"}`
+	var e struct{ Error, Code string }
+	check(t, json.Unmarshal([]byte(s.call(t, "/api/printers", body, 400)), &e))
+	if e.Code != "auth_required" || strings.Contains(e.Error, "127.0.0.1") {
+		t.Fatalf("expected auth_required, got %+v", e)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unverified printer was saved")
+	}
+	withKey := strings.Replace(body, `"}`, `","api_key":"moon-fixture"}`, 1)
+	out := s.call(t, "/api/printers", withKey, 200)
+	if !strings.Contains(out, `"saved":true`) || strings.Contains(out, "moon-fixture") {
+		t.Fatalf("save response: %s", out)
+	}
+	lc, err := LoadLocalConfig(path)
+	check(t, err)
+	if len(lc.Printers) != 1 || lc.Printers[0].APIKey != "moon-fixture" {
+		t.Fatal("verified printer not saved")
+	}
+	state := s.call(t, "/api/state", "", 200)
+	if !strings.Contains(state, `"control_url":"https://onlyprints.cc/admin"`) || strings.Contains(state, "moon-fixture") {
+		t.Fatalf("state: %s", state)
+	}
+	offline := `{"type":"moonraker","local_ref":"printer-2","host":"http://127.0.0.1:` + closedPort(t) + `"}`
+	if e := s.call(t, "/api/printers", offline, 400); strings.Contains(e, "auth_required") {
+		t.Fatal("offline printer reported as auth error")
+	}
+	lc, err = LoadLocalConfig(path)
+	check(t, err)
+	if len(lc.Printers) != 1 {
+		t.Fatal("offline printer was saved")
+	}
+}
+
+func TestDiscoverNeedsAuthHints(t *testing.T) {
+	for kind, want := range map[string]bool{"bambu_direct": true, "prusalink": true, "octoprint": true, "moonraker": false, "rtspgeneric": false} {
+		if discoveredNeedsAuth[kind] != want {
+			t.Errorf("%s needs_auth=%v", kind, !want)
+		}
+	}
+}
+
+func TestWizardContract(t *testing.T) {
+	s := openTest(t, Options{})
+	html := s.call(t, "/", "", 200)
+	for _, want := range []string{`id="step-1"`, `id="step-2" hidden`, `id="step-3" hidden`, `<details id="advanced"><summary>Ручная настройка и внешняя камера</summary>`,
+		`id="probe-host"`, `id="probe"`, `id="changed" hidden`, `id="trust"`, `id="fingerprint"`, `id="confirm"`, `id="studio"`, `LAN Access Code (8 символов)`} {
+		if !strings.Contains(strings.Join(strings.Fields(html), " "), strings.Join(strings.Fields(want), " ")) && !strings.Contains(html, want) {
+			t.Errorf("wizard markup lacks %s", want)
+		}
+	}
+	if regexp.MustCompile(`(?i)<style| style=| on\w+=|<script>|javascript:`).MatchString(html) {
+		t.Fatal("inline script or style in wizard")
+	}
+	js := s.call(t, "/setup.js", "", 200)
+	if regexp.MustCompile(`innerHTML|outerHTML|setAttribute|insertAdjacentHTML|eval\(|new Function|document\.write`).MatchString(js) {
+		t.Fatal("DOM sink in wizard")
+	}
+	for _, want := range []string{`api("discover"`, `api("probe"`, `api("printers"`, `api("pairing/start"`, `api("pairing/poll"`, `api("pairing/confirm"`, `api("finish"`, `api("confirm-spki"`, `"auth_required"`} {
+		if !strings.Contains(js, want) {
+			t.Errorf("wizard flow lacks %s", want)
+		}
+	}
+	// One click on confirm verifies the fingerprint first, then starts the Bridge.
+	confirm := js[strings.Index(js, `$("confirm").addEventListener`):]
+	if c, f := strings.Index(confirm, `api("pairing/confirm"`), strings.Index(confirm, `api("finish"`); c < 0 || f < c {
+		t.Fatal("finish must follow the fingerprint confirmation")
+	}
+	css := s.call(t, "/setup.css", "", 200)
+	if strings.Contains(css, "url(") || strings.Contains(css, "@import") {
+		t.Fatal("external resources in wizard CSS")
+	}
+}
+
+// [B3] The wizard never downgrades a discovered https printer to http.
+func TestWizardKeepsHTTPS(t *testing.T) {
+	js := openTest(t, Options{}).call(t, "/setup.js", "", 200)
+	if !strings.Contains(js, `(found.scheme === "https" ? "https://" : "http://") + addr`) || strings.Contains(js, `: "http://" + addr`) {
+		t.Fatal("setup.js must keep the discovered scheme")
+	}
+	if discoveredSchemes["moonraker"] != "http" || discoveredSchemes["bambu_direct"] != "" {
+		t.Fatal("discover scheme hints")
 	}
 }

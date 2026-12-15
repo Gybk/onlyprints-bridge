@@ -14,6 +14,7 @@ const (
 	DomainCSRF        = "op-csrf"
 	DomainGrant       = "op-grant"
 	DomainExperiments = "op-exp"
+	DomainIPHash      = "op-iph"
 )
 
 // MinMasterKeySize is the minimum input keying material length for DeriveSubkey.
@@ -27,7 +28,7 @@ func DeriveSubkey(master []byte, domain string) ([32]byte, error) {
 		return out, fmt.Errorf("crypto: master key is %d bytes, need at least %d", len(master), MinMasterKeySize)
 	}
 	switch domain {
-	case DomainVID, DomainCSRF, DomainGrant, DomainExperiments:
+	case DomainVID, DomainCSRF, DomainGrant, DomainExperiments, DomainIPHash:
 	default:
 		return out, fmt.Errorf("crypto: unknown HKDF domain %q", domain)
 	}

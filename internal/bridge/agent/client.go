@@ -606,6 +606,20 @@ func (c *Client) SendTelemetry(ctx context.Context, tel *bridgev1.TelemetryV1) e
 	return c.writeText(ctx, raw)
 }
 
+// SendPrinters announces the whitelisted printer descriptions (no addresses,
+// serials or credentials) to the Control Plane.
+func (c *Client) SendPrinters(ctx context.Context, printers []bridgev1.PrinterInfo) error {
+	clean, err := bridgev1.ValidatePrinters(printers)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(bridgev1.PrintersMessage{Type: bridgev1.TypePrinters, Printers: clean})
+	if err != nil {
+		return err
+	}
+	return c.writeText(ctx, raw)
+}
+
 func (c *Client) writeText(ctx context.Context, raw []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
